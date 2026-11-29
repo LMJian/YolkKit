@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "asOf": "2026-11-22",
-  "scope": "current Store preparation with build-specific acceptance; historical results retained separately",
+  "asOf": "2026-11-29",
+  "scope": "Store preparation with historical build acceptance and current Tencent filing review status",
   "decisions": {
     "edition": "full",
     "price": "free",
@@ -17,13 +17,18 @@
   "pending": [
     {
       "id": "mainland-filing",
-      "status": "required_by_app_store_connect",
-      "reason": "2026-11-22，App Review 已批准且用户授权完成手动发布。版本状态为可分发，但中国大陆供应明确显示缺少 ICP 备案号，查看详情提示必须提供 ICP 备案号，有效供应地区为 0。当前大陆下载被该字段阻挡。需取得并核验实际备案号，或由 Apple 对本应用的适用性和限制给出正式处理结论。"
+      "status": "tencent_initial_review_in_progress",
+      "reason": "用户已于2026-11-29提交腾讯云首次APP备案；本轮刷新仍为腾讯云审核中。等待审核电话、工信部短信核验及管局核发真实APP备案号。"
     },
     {
-      "id": "apple-filing-consultation",
-      "status": "submitted_awaiting_reply",
-      "reason": "2026-11-22 已在原官方案例补充已批准、已执行发布、可分发及中国大陆缺少 ICP 备案号导致供应为 0 的实际结果，并请求实际办理路径或适用性核查。官方确认收到并将回复，回执仅私有保存。"
+      "id": "app-filing-display",
+      "status": "prepared_awaiting_filing_number",
+      "reason": "本地可空filingNumber配置与帮助页展示代码已准备。当前两份配置均为null；获批后填写真实APP编号并生成对应候选构建。"
+    },
+    {
+      "id": "mainland-availability",
+      "status": "awaiting_verified_filing_number",
+      "reason": "取得真实备案号后回填App Store Connect并读回核验与供应结果。2026-11-29中国区公开查询返回0条结果，Apple后台供应沿用2026-11-22已核实记录。"
     }
   ],
   "completed": [
@@ -184,6 +189,31 @@
       "version": "1.0.0",
       "build": "1",
       "verification": "用户单独授权正式发布后，在仅中国大陆 1 个地区的系统确认框完成发布，版本状态读回可分发。随后独立供应页读回中国大陆缺少 ICP 备案号、有效地区为 0。此记录覆盖发布请求已接受及实际地区限制。"
+    },
+    {
+      "id": "filing-domain-registration",
+      "status": "registered_observed",
+      "verification": "2026-11-28，已在腾讯云域名列表确认juanzhoutools.asia注册成功；实名模板审核通过，自动续费关闭。"
+    },
+    {
+      "id": "filing-cloud-resource",
+      "status": "running_eligible_observed",
+      "verification": "2026-11-28，上海轻量服务器运行中，备案表单识别可用资源并显示剩余5个备案名额。"
+    },
+    {
+      "id": "filing-application-submission",
+      "status": "owner_submitted_initial_review",
+      "verification": "2026-11-29，用户完成首次APP备案提交，腾讯云页面显示提交初审已提交、腾讯云审核中；正式APP编号待核发。"
+    },
+    {
+      "id": "pre-submission-signature-readback",
+      "status": "verified",
+      "verification": "正式Bundle ID、iOS证书SHA-1及完整540位十六进制公钥与已分发签名包一致，预览DOM读回完整值，图标已上传。"
+    },
+    {
+      "id": "public-page-recheck-20261129",
+      "status": "http200_verified",
+      "verification": "介绍、支持、隐私页均返回HTTP 200；介绍与隐私正文逐字节匹配当前仓库。"
     }
   ],
   "handoffNotes": [
@@ -222,7 +252,9 @@
     "manualRelease": "confirmed_by_app_store_connect",
     "mainlandAvailability": "blocked_missing_icp_filing_number",
     "effectiveTerritories": [],
-    "publicStorefront": "http404_and_lookup0_observed_after_release"
+    "publicStorefront": "china_lookup_result_count_zero_observed_20261129",
+    "mainlandFilingApplication": "submitted_tencent_initial_review_in_progress",
+    "filingNumber": "awaiting_bureau_issuance"
   },
   "excludedByOwner": [
     {
@@ -230,6 +262,11 @@
       "authorization": "不需要支持很多方式，选最容易的方式就行，我测试点灵动岛停止就没问题啊，为啥要支持那么多种方式？",
       "reason": "代理此前擅自扩展了结束路径。按用户要求从当前验收与阻塞清单排除，保留其历史诊断结果。",
       "recordingInstruction": "给你写清楚操作路径！！！！"
+    },
+    {
+      "scope": "继续发送备案适用性咨询",
+      "authorization": "不咨询了",
+      "reason": "用户选择直接办理腾讯云APP备案，历史已提交的咨询案例保留。"
     }
   ]
 }

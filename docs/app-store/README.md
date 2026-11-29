@@ -1,5 +1,9 @@
 # 卷轴 App Store 准备包
 
+## 2026-11-29 备案进度
+
+用户已完成腾讯云首次 APP 备案提交，当前为腾讯云审核中。本人实名域名和上海轻量服务器已登记到申请，包信息、公钥、iOS 证书 SHA-1 及图标已核对。取得真实备案号后完成 App 内展示、Apple 回填及中国大陆实际供应核验，顺序见 [备案进度与回填](filing-preparation.md)。历史签名、上传和审核记录保留各自日期。
+
 用户已确认三功能完整版、免费、中国大陆、支持邮箱 limingjian.yy@gmail.com、版权 2026 李明健。2026-11-21 已核实付费会员生效，卷轴记录已创建，正式签名构建已上传并处理完成。1.0.0（1）已获 App Review 批准，并于 2026-11-22 经用户授权完成手动发布，版本状态为“可分发”。中国大陆实际供应显示“缺少 ICP 备案号”，有效供应地区为 0，当前尚无 APP 备案号。算法修复已补本地回归。用户确认控制中心开始、灵动岛停止的主流程可用。
 
 | 材料 | 路径 | 使用方式 |
@@ -9,7 +13,7 @@
 | 中英审核说明 | [review-notes.md](review-notes.md) | 供审核人员执行三条功能路径，不声称 Apple 已验收 |
 | 隐私、分级、备案 | [compliance.md](compliance.md) | 填报依据、素材权利及需要本人提供的资料 |
 | 隐私问卷答案 | [privacy-answers.md](privacy-answers.md) | 已按现有 GitHub 托管方案复核，可供填报；保留分类判断与日志未知项 |
-| 北京备案准备 | [filing-preparation.md](filing-preparation.md) | 本地工具加公开年度 JSON 下载的适用性待核实，确认适用后再选择办理渠道 |
+| 北京 APP 备案 | [filing-preparation.md](filing-preparation.md) | 腾讯云初审进行中，包含已填资料、核验阶段及获批后的回填顺序 |
 | 验收 | [acceptance.md](acceptance.md) | 区分本地验证、模拟器和真机结果 |
 | 本轮真机记录 | [device-acceptance-2026-11-20.md](device-acceptance-2026-11-20.md) | 当前版本后台响铃通过，滚动长图重复及缺行，记录清理状态 |
 | 网站页面 | [介绍](https://lmjian.github.io/apps/scrollstitch/)、[支持](https://lmjian.github.io/apps/scrollstitch/support.html)、[隐私](https://lmjian.github.io/apps/scrollstitch/privacy.html) | 当前更新已部署，三个 URL HTTP 200 且正文匹配。无 JS、分析或外部字体，源文件保存在 site/ |

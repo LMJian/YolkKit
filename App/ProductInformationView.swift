@@ -44,6 +44,14 @@ struct AppHelpView: View {
                     Text("卷轴提供滚动截图、多图拼接和调休闹钟，图片在 iPhone 上处理。")
                     LabeledContent("版本", value: ProductInformationView.versionLabel)
                 }
+                if let information = ProductInformationView.information,
+                   let number = information.appFilingNumber,
+                   let url = information.filingLookupLink {
+                    Section("备案信息") {
+                        Text(number)
+                        Link("工信部备案查询", destination: url)
+                    }
+                }
                 Section {
                     NavigationLink("隐私与数据") { ProductInformationView() }
                 }

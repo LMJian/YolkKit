@@ -35,6 +35,7 @@ python3 scripts/check_release.py --mode local --app .build/StoreArchive.xcarchiv
 swift test --scratch-path .build/tests --filter CapturePipelineTests
 swift test --scratch-path .build/tests --filter VerticalCardCaptureTests
 swift test --scratch-path .build/tests --filter Workday
+swift test --scratch-path .build/tests --filter ProductInformationTests
 bash scripts/check_holiday_endpoint.sh
 ```
 

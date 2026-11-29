@@ -8,6 +8,8 @@ final class ProductInformationTests: XCTestCase {
         XCTAssertEqual(info.sections.first?.title, "本机处理")
         XCTAssertNil(info.supportLink)
         XCTAssertNil(info.privacyLink)
+        XCTAssertNil(info.appFilingNumber)
+        XCTAssertNil(info.filingLookupLink)
     }
     func testFutureAndCorruptDocumentsFailClosed() {
         for json in [#"{"schemaVersion":2,"policyVersion":"2","effectiveDate":"2026-10-17","sections":[{"title":"a","body":"b"}],"supportURL":"https://apple.com/support"}"#,
@@ -29,6 +31,38 @@ final class ProductInformationTests: XCTestCase {
             if email == "limingjian.yy@gmail.com" {
                 XCTAssertEqual(info.supportEmailLink?.absoluteString, "mailto:" + email)
             } else { XCTAssertNil(info.supportEmailLink) }
+        }
+    }
+
+    func testAppFilingNumberIncludesFixedOfficialLookupLink() throws {
+        for number in ["京ICP备2026000000号-1A", "京ICP备2026000000-1A"] {
+            let object: [String: Any] = [
+                "schemaVersion": 1, "policyVersion": "2026-11-29", "effectiveDate": "2026-11-29",
+                "sections": [["title": "应用信息", "body": "在本机处理图片。"]],
+                "filingNumber": number
+            ]
+            let info = try ProductInformation.decode(JSONSerialization.data(withJSONObject: object))
+            XCTAssertEqual(info.appFilingNumber, number)
+            XCTAssertEqual(info.filingLookupLink?.absoluteString, "https://beian.miit.gov.cn/")
+        }
+    }
+
+    func testNullAndInvalidAppFilingNumbersStayHidden() throws {
+        let values: [Any] = [
+            NSNull(), "", "待备案", "京ICP备2026000000号-1", "京ICP备2026000000号-1a",
+            " 京ICP备2026000000号-1A", "京ICP备2026000000号-1A\n",
+            "京ICP备202600000000000000000号-1A", "https://beian.miit.gov.cn/"
+        ]
+        for value in values {
+            let object: [String: Any] = [
+                "schemaVersion": 1, "policyVersion": "2026-11-29", "effectiveDate": "2026-11-29",
+                "sections": [["title": "应用信息", "body": "在本机处理图片。"]],
+                "filingNumber": value
+            ]
+            let info = try ProductInformation.decode(JSONSerialization.data(withJSONObject: object))
+            XCTAssertNil(info.appFilingNumber, String(describing: value))
+            XCTAssertNil(info.filingLookupLink, String(describing: value))
+            XCTAssertEqual(info.sections.first?.title, "应用信息")
         }
     }
 }

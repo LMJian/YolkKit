@@ -13,6 +13,17 @@ public struct ProductInformation: Decodable, Sendable {
     private let supportURL: String?
     private let privacyURL: String?
     private let supportEmail: String?
+    private let filingNumber: String?
+    public var appFilingNumber: String? {
+        guard schemaVersion == 1, let filingNumber,
+              filingNumber.range(of: #"\A\p{Han}ICP备[0-9]{8,20}(?:号)?-[0-9]{1,8}A\z"#,
+                                 options: .regularExpression) != nil else { return nil }
+        return filingNumber
+    }
+    public var filingLookupLink: URL? {
+        guard appFilingNumber != nil else { return nil }
+        return Self.safeHTTPS("https://beian.miit.gov.cn/")
+    }
     public var supportLink: URL? { schemaVersion == 1 ? Self.safeHTTPS(supportURL) : nil }
     public var privacyLink: URL? { schemaVersion == 1 ? Self.safeHTTPS(privacyURL) : nil }
     public var supportEmailLink: URL? {
