@@ -1,10 +1,27 @@
 import SwiftUI
 
+struct CollageWorkProgress: View {
+    let status: String
+    let cancel: () -> Void
+
+    var body: some View {
+        HStack {
+            ProgressView()
+            Text(status)
+            Spacer()
+            Button("取消", action: cancel)
+        }
+        .padding()
+    }
+}
+
 struct CollageEditorList: View {
     @ObservedObject var model: PrototypeModel
     let add: () -> Void
     let retry: (UUID) -> Void
     let crop: (SourceAsset) -> Void
+    let generate: () -> Void
+    let cancel: () -> Void
 
     var body: some View {
         List {
@@ -14,18 +31,18 @@ struct CollageEditorList: View {
                         HStack { addButton(edit); Spacer(); undoButton(edit) }
                         VStack(alignment:.leading) { addButton(edit); undoButton(edit) }
                     }
-                    Text(edit.orderedImports.count>=20 ? "已选满 20 张，可移除后再添加。" : "长按图片右侧的排序柄拖动，也可以使用上移、下移。")
+                    Text(edit.imports.count>=20 ? "已选满 20 张，可移除后再添加。" : "长按图片右侧的排序柄拖动，也可以使用上移、下移。")
                         .font(.footnote).foregroundStyle(.secondary)
-                    if edit.orderedImports.count<2 { Text("再添加图片，至少 2 张就可以生成拼图。").font(.subheadline) }
-                } header: { Text("图片 · \(edit.orderedImports.count)/20") }
+                    if edit.imports.count<2 { Text("再添加图片，至少 2 张就可以生成拼图。").font(.subheadline) }
+                } header: { Text("图片 · \(edit.imports.count)/20") }
                 Section {
-                    ForEach(Array(edit.orderedImports.enumerated()),id:\.element.id) { index,record in
-                        row(record,index:index,total:edit.orderedImports.count)
+                    ForEach(Array(edit.imports.enumerated()),id:\.element.id) { index,record in
+                        row(record,index:index,total:edit.imports.count)
                             .moveDisabled(!model.canEdit)
                     }
                     .onMove { indices,destination in
                         guard model.canEdit else { return }
-                        var ids=edit.orderedImports.map(\.id)
+                        var ids=edit.imports.map(\.id)
                         ids.move(fromOffsets:indices,toOffset:destination)
                         model.reorderImports(ids)
                     }
@@ -47,10 +64,22 @@ struct CollageEditorList: View {
         // Native List owns drag autoscroll and only calls onMove on a committed drop.
         .environment(\.editMode,.constant(.active))
         .buttonStyle(.borderless)
+        .safeAreaInset(edge: .bottom) {
+            VStack {
+                if model.busy { CollageWorkProgress(status: model.status, cancel: cancel) }
+                Button("生成拼图", action: generate)
+                    .buttonStyle(PrimaryActionStyle())
+                    .disabled(!model.canEdit || (model.snapshot.edit?.assets.count ?? 0) < 2 ||
+                              (model.snapshot.edit?.unresolvedImports ?? 0) > 0)
+            }
+            .padding()
+            .background(.bar)
+        }
+        .onAppear { model.prepareEditor() }
     }
     private func addButton(_ edit: EditSnapshot) -> some View {
         Button(action:add) { Label("添加图片",systemImage:"plus") }.frame(minHeight:44)
-            .disabled(!model.canEdit || edit.orderedImports.count>=20)
+            .disabled(!model.canEdit || edit.imports.count>=20)
     }
     private func undoButton(_ edit: EditSnapshot) -> some View {
         Button(action:model.undoCollageEdit) { Label("撤销",systemImage:"arrow.uturn.backward") }
@@ -108,12 +137,12 @@ struct CollageCropEditor: View {
     let asset: SourceAsset
     private let taskID: UUID?
     @Environment(\.dismiss) private var dismiss
-    @State private var draft: CaptureInsets
+    @State private var draft: CollageInsets
     @State private var saving=false
     init(model:PrototypeModel,asset:SourceAsset) {
         self.model=model;self.asset=asset;self.taskID=model.snapshot.manifest?.taskID
         let rect=model.snapshot.edit?.crop(for:asset) ?? CropRect(width:asset.size.width,height:asset.size.height)
-        _draft=State(initialValue:CaptureInsets(top:rect.y,bottom:asset.size.height-rect.y-rect.height,
+        _draft=State(initialValue:CollageInsets(top:rect.y,bottom:asset.size.height-rect.y-rect.height,
                                                left:rect.x,right:asset.size.width-rect.x-rect.width))
     }
     var body: some View {
@@ -122,12 +151,12 @@ struct CollageCropEditor: View {
                 VStack(alignment:.leading,spacing:18) {
                     Text("拖动蓝色边界，只保留想要的部分。原图不会改变。").font(.subheadline).foregroundStyle(.secondary)
                     if let image=model.collagePreview,model.collagePreviewAssetID==asset.id {
-                        CropCanvas(image:image,size:asset.size,insets:draft,enabled:model.canEdit,collage:true) { edge,value in
-                            draft=draft.adjustingForCollage(edge:edge,to:value,in:asset.size)
+                        CropCanvas(image:image,size:asset.size,insets:draft,enabled:model.canEdit) { edge,value in
+                            draft=draft.adjusting(edge:edge,to:value,in:asset.size)
                         }.frame(height:440)
                     } else if model.busy { ProgressView("正在打开图片…").frame(maxWidth:.infinity,minHeight:300) }
                     else { Button("重新载入图片") { model.loadCollagePreview(asset) }.frame(maxWidth:.infinity,minHeight:300) }
-                    Button("恢复原图范围") { draft=CaptureInsets() }.frame(minHeight:44).disabled(!model.canEdit)
+                    Button("恢复原图范围") { draft=CollageInsets() }.frame(minHeight:44).disabled(!model.canEdit)
                     DisclosureGroup("精细调整") {
                         cropSlider("上边界",edge:"top",value:draft.top,maximum:asset.size.height-draft.bottom-1)
                         cropSlider("下边界",edge:"bottom",value:draft.bottom,maximum:asset.size.height-draft.top-1)
@@ -161,7 +190,7 @@ struct CollageCropEditor: View {
     private func cropSlider(_ title:String,edge:String,value:Int,maximum:Int) -> some View {
         VStack(alignment:.leading) {
             Text(title).font(.subheadline)
-            Slider(value:Binding(get:{Double(value)},set:{draft=draft.adjustingForCollage(edge:edge,to:Int($0),in:asset.size)}),
+            Slider(value:Binding(get:{Double(value)},set:{draft=draft.adjusting(edge:edge,to:Int($0),in:asset.size)}),
                    in:0...Double(max(1,maximum)),step:1).disabled(maximum<=0)
                 .accessibilityLabel(title).accessibilityValue("已去除 \(value) 像素")
         }

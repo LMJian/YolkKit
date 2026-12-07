@@ -13,22 +13,21 @@ import Foundation
         let domain = "ScrollStitch.StoreProbe.\(UUID().uuidString)"
         let prefs = UserDefaults(suiteName: domain)!
         defer { prefs.removePersistentDomain(forName: domain) }
-        prefs.set("capture", forKey: "m1OperatorFixture")
+        prefs.set("unknown", forKey: "m1OperatorFixture")
         let result = OperatorFixtureContext.resolve(arguments:["--m1-fixture", "collage"], preferences:prefs)
 #if SCROLLSTITCH_STORE
         precondition(!BuildMode.operatorToolsEnabled)
         precondition(result == nil)
-        precondition(prefs.string(forKey:"m1OperatorFixture") == "capture")
+        precondition(prefs.string(forKey:"m1OperatorFixture") == "unknown")
         precondition(OperatorFixtureContext.resolve(arguments:["--m1-production"], preferences:prefs) == nil)
-        precondition(prefs.string(forKey:"m1OperatorFixture") == "capture")
+        precondition(prefs.string(forKey:"m1OperatorFixture") == "unknown")
 #else
         precondition(BuildMode.operatorToolsEnabled)
         precondition(result == "collage")
         precondition(OperatorFixtureContext.resolve(arguments:["--m1-production"], preferences:prefs) == nil)
         precondition(prefs.string(forKey:"m1OperatorFixture") == nil)
 #endif
-        precondition(BuildMode.captureCreationEnabled)
-        print("operator and capture capabilities verified")
+        print("operator capability verified")
     }
 }
 '''

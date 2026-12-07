@@ -38,8 +38,7 @@ public struct CompositionPlan: Codable, Equatable, Sendable {
     public let background: CanvasBackground
     public let acceptedDownscale: Bool
     public func validate() throws {
-        guard !items.isEmpty, items.count <= (kind == .capture ? 200 : 20),
-              kind == .capture || items.count >= 2,
+        guard kind == .collage, (2...20).contains(items.count),
               [0,8,16,24].contains(spacingPx),
               size.width <= 2160, size.height <= 32_000, size.pixels <= 24_000_000 else { throw ScrollStitchError.budgetExceeded }
         var y = 0
@@ -61,10 +60,10 @@ public enum LayoutEngine {
         let product = crop.height * width, quotient = product / crop.width, remainder = product % crop.width
         return max(1,quotient + (remainder * 2 >= crop.width ? 1 : 0))
     }
-    public static func propose(taskID: UUID, revision: UInt64, inputs: [LayoutInput], kind: TaskKind = .collage,
+    public static func propose(taskID: UUID, revision: UInt64, inputs: [LayoutInput],
                                widthMode: WidthMode = .standard, spacingPx: Int = 0,
                                background: CanvasBackground = .white) throws -> LayoutDecision {
-        guard inputs.count >= (kind == .capture ? 1 : 2), inputs.count <= (kind == .capture ? 200 : 20),
+        guard (2...20).contains(inputs.count),
               [0,8,16,24].contains(spacingPx), Set(inputs.map { $0.asset.id }).count == inputs.count else {
             throw ScrollStitchError.invalidSelection
         }
@@ -82,7 +81,7 @@ public enum LayoutEngine {
                 defer { y += h + spacingPx }
                 return PlacedImage(input:input,y:y,height:h)
             }
-            let value = try CompositionPlan(taskID:taskID,revision:revision,kind:kind,items:items,
+            let value = try CompositionPlan(taskID:taskID,revision:revision,kind:.collage,items:items,
                 size:PixelSize(width:w,height:height(w)),spacingPx:spacingPx,background:background,acceptedDownscale:scaled)
             try value.validate(); return value
         }

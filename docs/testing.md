@@ -25,7 +25,7 @@ bash scripts/check.sh store-archive
 python3 scripts/check_release.py --mode local --app .build/StoreArchive.xcarchive/Products/Applications/ScrollStitchStore.app
 ```
 
-`unit` 包含 Swift 核心、图像测试及 Python 发布检查的负例。重点验证：拼图排序/裁剪/导出像素和元数据、取消与事务恢复、往返滚动和换页重建、失败缓存重试、Photos 写入账本、2026 年每一天规则、跨年未知状态、下载完整性与版本优先级、年度修正后的取消/补排及离线重启。相册和 AlarmKit 适配器使用测试替身，不把替身成功当作系统响铃或真实相册写入。
+`unit` 包含 Swift 核心、图像测试及 Python 发布检查的负例。重点验证：拼图排序/裁剪/导出像素和元数据、取消与事务恢复、往返滚动和换页重建、失败缓存重试、Photos 写入账本、2026 年每一天规则、2027 年放假与补班、跨年排程及缺年保护、下载完整性与版本优先级、年度修正后的取消/补排及离线重启。相册和 AlarmKit 适配器使用测试替身，不把替身成功当作系统响铃或真实相册写入。
 
 闹钟回归还覆盖读取失败后累计 1024 条归属的跨日恢复、旧记录仍存在或系统仍不可读时的保留，以及重启重试时的去重与其他来源闹钟的保护。
 

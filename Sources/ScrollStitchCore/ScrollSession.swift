@@ -2,25 +2,15 @@ import Foundation
 
 public enum ScrollAxis: String, Codable, CaseIterable, Sendable { case vertical, horizontal }
 public enum ScrollPhase: String, Codable, Sendable {
-    case choosing, starting, recording, pausing, paused, sealing, processing, saving, saved
+    case choosing, starting, recording, paused, sealing, processing, saving, saved
     case permissionRequired, interrupted, failed, saveUncertain
-    public var capturing: Bool { [.choosing, .starting, .recording, .pausing, .paused, .sealing].contains(self) }
+    public var capturing: Bool { [.choosing, .starting, .recording, .paused, .sealing].contains(self) }
     public var unfinished: Bool { capturing || self == .processing || self == .saving }
 }
 public enum ScrollEvent: Sendable {
     case selected, recordingStarted, pagePaused(Int), pageResumed(Int), finish, inputSealed
     case reconstructed, photosSaved(Int), permissionDenied, uncertainSave, failed(String), interrupted
 }
-public struct ScrollRecording: Codable, Equatable, Sendable {
-    public let path: AssetPath
-    public let page: Int
-    public let sha256: String
-    public let bytes: Int
-    public init(path: AssetPath, page: Int, sha256: String, bytes: Int) {
-        self.path=path; self.page=page; self.sha256=sha256; self.bytes=bytes
-    }
-}
-
 /// A durable user request. Views never own this state or start automatic work.
 public struct ScrollSession: Codable, Equatable, Sendable, Identifiable {
     public var version = 1
@@ -30,9 +20,6 @@ public struct ScrollSession: Codable, Equatable, Sendable, Identifiable {
     public let createdAt: Date
     public private(set) var phase: ScrollPhase = .choosing
     public private(set) var page = 0
-    // Decode/re-encode existing works without changing their source inventory.
-    // New capture writes frames to TaskStore and never appends video records.
-    public private(set) var recordings: [ScrollRecording] = []
     public private(set) var savedPages = 0
     public private(set) var message: String?
     var selectionFingerprint: String { TaskStore.digest(data: Data(id.uuidString.utf8)) }
@@ -75,23 +62,28 @@ public struct ScrollSession: Codable, Equatable, Sendable, Identifiable {
             phase = hasUncertainPhotoWrite ? .saveUncertain : (hasResult ? .saving : .processing)
         }
     }
-    public mutating func retryKnownFailure(hasResult: Bool) throws {
-        guard [.permissionRequired,.failed,.interrupted].contains(phase) else {
+    mutating func recover(from store: TaskStore, hasResult: Bool, hasUncertainPhotoWrite: Bool) throws {
+        if phase == .sealing, (try? store.hasSealedScrollInput(taskID: taskID)) == true {
+            try apply(.inputSealed)
+        }
+        recover(hasResult: hasResult, hasUncertainPhotoWrite: hasUncertainPhotoWrite)
+    }
+
+    func retrying(in store: TaskStore) throws -> ScrollSession? {
+        guard [.permissionRequired, .failed, .interrupted].contains(phase) else {
             throw ScrollStitchError.staleOperation
         }
-        phase = hasResult ? .saving : .processing; message=nil
+        let result = try store.captureResultSet(taskID: taskID, selectionFingerprint: selectionFingerprint)
+        let hasResult = result?.readyForPhotoSave == true
+        guard try hasResult || store.hasSealedScrollInput(taskID: taskID) else { return nil }
+        var retry = self
+        retry.phase = hasResult ? .saving : .processing
+        retry.message = nil
+        return retry
     }
     public func validate() throws {
         guard version == 1 else { throw ScrollStitchError.unsupportedSchema }
-        guard page>=0,page<512,savedPages>=0,recordings.count<=512,
-              Set(recordings.map(\.path)).count == recordings.count else { throw ScrollStitchError.corruptData }
-        for record in recordings {
-            guard record.page>=0,record.page<=page,record.bytes>0,
-                  record.path.value.hasPrefix("recording/"),record.path.value.hasSuffix(".mp4"),
-                  record.sha256.count==64,record.sha256.allSatisfy(\.isHexDigit) else {
-                throw ScrollStitchError.corruptData
-            }
-        }
+        guard page >= 0, page < 512, savedPages >= 0 else { throw ScrollStitchError.corruptData }
     }
 }
 
@@ -121,10 +113,20 @@ public final class ScrollLibrary: @unchecked Sendable {
             }
             let path=file.appendingPathComponent("scroll-session.json")
             guard FileManager.default.fileExists(atPath:path.path) else { continue }
-            let value=try JSONDecoder().decode(ScrollSession.self,from:Data(contentsOf:path))
-            try value.validate()
-            guard value.id.uuidString == file.lastPathComponent else { throw ScrollStitchError.corruptData }
-            values.append(value)
+            let bytes = try Data(contentsOf: path)
+            do {
+                let value = try JSONDecoder().decode(ScrollSession.self, from: bytes)
+                try value.validate()
+                guard value.id.uuidString == file.lastPathComponent else { throw ScrollStitchError.corruptData }
+                values.append(value)
+            } catch let error {
+                // Isolate damaged metadata only when the independent capture
+                // snapshot and owner lock prove this capture has stopped.
+                guard (error is DecodingError || (error as? ScrollStitchError) == .corruptData ||
+                       (error as? ScrollStitchError) == .unsupportedSchema),
+                      let id = UUID(uuidString: file.lastPathComponent),
+                      (try? store(for: id).hasStoppedCapture()) == true else { throw error }
+            }
         }
         return values.sorted {$0.createdAt>$1.createdAt}
     }

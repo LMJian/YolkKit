@@ -11,7 +11,7 @@
 | 03-collage-result.png | 拼图预览 | 实际生成 JPEG 1080×2160，检查文件与摘要 |
 | 04-alarm-home.png | 调休闹钟首页 | 左上角添加入口和右上角帮助，无虚构系统排程状态 |
 | 05-alarm-editor.png | 添加闹钟 | 法定工作日规则及接下来七天预览，未保存或创建系统闹钟 |
-| 06-annual-calendar.png | 年度安排 | 显示实际内置 2026 年及更新状态 |
+| 06-annual-calendar.png | 年度安排 | 显示随包内置年度及更新状态 |
 | 07-app-help.png | App 帮助 | 关于卷轴、版本、隐私及联系方式 |
 | 08-privacy.png | 隐私与数据 | 本机处理、照片权限、保存和清理边界 |
 

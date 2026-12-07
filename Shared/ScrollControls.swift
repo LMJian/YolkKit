@@ -15,7 +15,7 @@ struct ScrollActivityAttributes: ActivityAttributes {
 
 struct ToggleScrollIntent: LiveActivityIntent {
     static let title: LocalizedStringResource = "卷轴"
-    static let description = IntentDescription("开始滚动截图；再次点击完成并自动保存。")
+    static let description = IntentDescription("开始滚动截图。在灵动岛点完成后自动保存。")
     static var supportedModes: IntentModes { .background }
     static var allowedExecutionTargets: IntentExecutionTargets { .main }
     func perform() async throws -> some IntentResult {

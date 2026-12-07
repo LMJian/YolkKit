@@ -2,7 +2,7 @@
 
 客户端默认下载 `https://lmjian.github.io/assets/holidays/cn/index.json`，再从同一目录下载索引中的 `YYYY.vN.json`。这些静态文件可以放在 GitHub Pages 博客的 `assets/holidays/cn/`，无需改变博客页面、导航或模板。
 
-仓库 `Resources/Holidays/` 包含相同格式的随包年度数据。目前内置 2026 年安排，来源地址、发布日期和完整日期覆盖在文件中。客户端不会抓取国务院网页；维护者依据官方通知审核后生成文件并发布。
+仓库 `Resources/Holidays/` 包含相同格式的随包年度数据。目前内置 2026 和 2027 年安排，来源地址、发布日期和完整日期覆盖在文件中。客户端不会抓取国务院网页；维护者依据官方通知审核后生成文件并发布。
 
 索引字段为 `schemaVersion: 1`、`region: "CN"` 和 `years`。每项包括 `year`、正整数 `revision`、精确匹配 `YYYY.vN.json` 的 `file` 及文件原始字节的 SHA-256 `sha256`。最多 16 年，索引不超过 64 KiB。
 

@@ -56,13 +56,6 @@ public enum ImageRenderer {
         let lease = try store.acquireShareLease(taskID:plan.taskID)
         return try withExtendedLifetime(lease) {
             try assertCurrent(plan,store:store)
-            let taskDirectory=try store.taskDirectory(plan.taskID)
-            if FileManager.default.fileExists(atPath:taskDirectory.appendingPathComponent("recording/index.json").path) {
-                // New video-backed captures reserve both the old outputs and this
-                // temporary encoding. Never delete an existing work to make space.
-                let used=try CaptureStorageBudget.diskBytes(in:taskDirectory)
-                guard plan.size.pixels*4+1024*1024<=CaptureStorageBudget.taskBudget-used else { throw ScrollStitchError.budgetExceeded }
-            }
             guard let colorSpace = CGColorSpace(name:CGColorSpace.sRGB),
                   let context = CGContext(data:nil,width:plan.size.width,height:plan.size.height,bitsPerComponent:8,
                     bytesPerRow:plan.size.width*4,space:colorSpace,
@@ -79,16 +72,7 @@ public enum ImageRenderer {
                     let url = try store.assetURL(item.input.asset,taskID:plan.taskID)
                     let info = try ImageImporter.inspect(url)
                     guard info.size == item.input.asset.size else { throw ScrollStitchError.corruptData }
-                    let scale = Double(plan.size.width)/Double(item.input.crop.width)
-                    let maxDimension = Int(ceil(Double(max(info.size.width,info.size.height))*scale))
-                    let image = try ImageDecoder.normalized(url,maxDimension:maxDimension)
-                    let sx = Double(image.width)/Double(info.size.width), sy = Double(image.height)/Double(info.size.height)
-                    let crop = item.input.crop
-                    let x0 = Int((Double(crop.x)*sx).rounded()), y0 = Int((Double(crop.y)*sy).rounded())
-                    let x1 = Int((Double(crop.x+crop.width)*sx).rounded()), y1 = Int((Double(crop.y+crop.height)*sy).rounded())
-                    guard let clipped = image.cropping(to:CGRect(x:x0,y:y0,width:max(1,x1-x0),height:max(1,y1-y0))) else {
-                        throw ScrollStitchError.invalidDimensions
-                    }
+                    let clipped = try croppedImage(url, size: info.size, crop: item.input.crop, outputWidth: plan.size.width)
                     // Quartz uses a bottom-left drawing origin; layout y is measured from the top.
                     context.draw(clipped,in:CGRect(x:0,y:plan.size.height-item.y-item.height,width:plan.size.width,height:item.height))
                 }
@@ -129,17 +113,35 @@ public enum ImageRenderer {
                 sizeBytes:count,sha256:try TaskStore.digest(url:destination),format:format)
         }
     }
+    private static func croppedImage(_ url: URL, size: PixelSize, crop: PixelCrop, outputWidth: Int) throws -> CGImage {
+        let scale = Double(outputWidth) / Double(crop.width)
+        if Double(crop.height) * scale >= 1 {
+            let maximum = Int(ceil(Double(max(size.width, size.height)) * scale))
+            let thumbnail = try ImageDecoder.normalized(url, maxDimension: maximum)
+            let sx = Double(thumbnail.width) / Double(size.width)
+            let sy = Double(thumbnail.height) / Double(size.height)
+            let x0 = Int((Double(crop.x) * sx).rounded()), y0 = Int((Double(crop.y) * sy).rounded())
+            let x1 = Int((Double(crop.x + crop.width) * sx).rounded())
+            let y1 = Int((Double(crop.y + crop.height) * sy).rounded())
+            if x1 > x0, y1 > y0,
+               let selected = thumbnail.cropping(to: CGRect(x: x0, y: y0, width: x1 - x0, height: y1 - y0)) {
+                return selected
+            }
+        }
+        // A crop thinner than a thumbnail pixel must sample the selected
+        // source rows before scaling, including when it touches the bottom edge.
+        let original = try ImageDecoder.normalized(url)
+        guard let selected = original.cropping(to: CGRect(x: crop.x, y: crop.y, width: crop.width, height: crop.height)) else {
+            throw ScrollStitchError.invalidDimensions
+        }
+        return selected
+    }
+
     private static func assertCurrent(_ plan: CompositionPlan, store: TaskStore) throws {
         guard let manifest = try store.current(), manifest.taskID == plan.taskID, manifest.kind == plan.kind,
               !manifest.pendingCleanup, !manifest.deleting else { throw ScrollStitchError.staleOperation }
-        if plan.kind == .collage {
-            let edit = try store.editSnapshot(taskID:plan.taskID)
-            guard edit.revision == plan.revision else { throw ScrollStitchError.revisionConflict }
-            guard edit.unresolvedImports == 0, edit.activeImport == nil else { throw ScrollStitchError.invalidSelection }
-        } else {
-            let snapshot = try store.reconcileCapture(taskID:plan.taskID)
-            guard snapshot.phase == .ended || snapshot.phase == .interrupted else { throw ScrollStitchError.captureActive }
-            guard snapshot.sequence == plan.revision else { throw ScrollStitchError.revisionConflict }
-        }
+        let edit = try store.editSnapshot(taskID: plan.taskID)
+        guard edit.revision == plan.revision else { throw ScrollStitchError.revisionConflict }
+        guard edit.unresolvedImports == 0, edit.activeImport == nil else { throw ScrollStitchError.invalidSelection }
     }
 }

@@ -9,15 +9,10 @@ let root = URL(fileURLWithPath: args[1]), operation = args[2], signal = args[3]
 do {
     if operation == "capture-capability" {
         let store=try TaskStore(root:root)
-        do {
-            let (task,owner)=try store.beginCapture()
-            guard BuildMode.captureCreationEnabled,task.kind == .capture else {exit(70)}
-            withExtendedLifetime(owner) {}
-            print("capture enabled")
-        } catch ScrollStitchError.invalidSelection {
-            guard !BuildMode.captureCreationEnabled,try store.current()==nil else {exit(70)}
-            print("capture excluded without creating a task")
-        }
+        let (task, owner) = try store.beginCapture()
+        guard task.kind == .capture else { exit(70) }
+        withExtendedLifetime(owner) {}
+        print("capture enabled")
         exit(0)
     }
     if operation == "create" {

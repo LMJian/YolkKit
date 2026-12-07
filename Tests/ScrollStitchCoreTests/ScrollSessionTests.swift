@@ -1,4 +1,6 @@
 import XCTest
+import CoreGraphics
+import ImageIO
 @testable import ScrollStitchCore
 
 final class ScrollSessionTests:XCTestCase {
@@ -26,26 +28,12 @@ final class ScrollSessionTests:XCTestCase {
         XCTAssertEqual(value.phase,.saved);XCTAssertEqual(value.savedPages,2)
         XCTAssertFalse(value.phase.unfinished)
     }
-    func testExistingVideoInventorySurvivesSessionReadAndWrite() throws {
-        let value = ScrollSession(taskID:UUID(),axis:.vertical)
-        let source = ScrollRecording(path:try AssetPath("recording/a.mp4"),page:0,
-            sha256:String(repeating:"a",count:64),bytes:100)
-        var json = try XCTUnwrap(JSONSerialization.jsonObject(with:JSONEncoder().encode(value)) as? [String:Any])
-        json["recordings"] = try JSONSerialization.jsonObject(with:JSONEncoder().encode([source]))
-        json["phase"] = "pausing" // Historical in-flight video state.
-        var loaded = try JSONDecoder().decode(ScrollSession.self,from:JSONSerialization.data(withJSONObject:json))
-        loaded.recover(hasResult:false,hasUncertainPhotoWrite:false)
-        let saved = try JSONDecoder().decode(ScrollSession.self,from:JSONEncoder().encode(loaded))
-        XCTAssertEqual(saved.recordings,[source]);XCTAssertEqual(saved.phase,.interrupted)
-        try saved.validate()
-    }
     func testCrashDuringSaveNeverTurnsUnknownWriteIntoRetry() throws {
         var value=ScrollSession(taskID:UUID(),axis:.vertical)
         try value.apply(.selected);try value.apply(.recordingStarted);try value.apply(.finish)
         try value.apply(.inputSealed);try value.apply(.reconstructed)
         value.recover(hasResult:true,hasUncertainPhotoWrite:true)
         XCTAssertEqual(value.phase,.saveUncertain)
-        XCTAssertThrowsError(try value.retryKnownFailure(hasResult:true))
     }
     func testProcessingRecoveryDoesNotHaveOneShotViewFlag() throws {
         var value=ScrollSession(taskID:UUID(),axis:.vertical)
@@ -71,6 +59,72 @@ final class ScrollSessionTests:XCTestCase {
         XCTAssertEqual(try library.sessions().count,2)
         withExtendedLifetime([owner,secondOwner]) {}
     }
+    func testRecoveryRequiresBothCompleteInputAndEndedSnapshot() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = try ScrollLibrary(root: root)
+        let (created, store, owner) = try library.begin(axis: .vertical)
+        var session = created
+        try session.apply(.selected)
+        try session.apply(.recordingStarted)
+        try session.apply(.finish)
+        try library.save(session)
+
+        let jpeg = try testJPEG()
+        _ = try store.appendCapturedFrame(taskID: session.taskID, owner: owner, jpeg: jpeg,
+            size: PixelSize(width: 20, height: 30), pts: 1)
+        let path = try store.taskDirectory(session.taskID).appendingPathComponent("scroll-frames.json")
+        var input = try ScrollFrameInput(options: .init(), topCropRatio: 0)
+        input.complete = true
+        try JSONEncoder().encode(input).write(to: path)
+        var halfSealed = try XCTUnwrap(library.sessions().first)
+        try halfSealed.recover(from: store, hasResult: false, hasUncertainPhotoWrite: false)
+        XCTAssertEqual(halfSealed.phase, .interrupted)
+
+        try store.finishCapture(taskID: session.taskID, owner: owner, reason: .userStopped)
+        var sealed = try XCTUnwrap(library.sessions().first)
+        try sealed.recover(from: store, hasResult: false, hasUncertainPhotoWrite: false)
+        XCTAssertEqual(sealed.phase, .processing)
+        var uncertain = try XCTUnwrap(library.sessions().first)
+        try uncertain.recover(from: store, hasResult: true, hasUncertainPhotoWrite: true)
+        XCTAssertEqual(uncertain.phase, .saveUncertain)
+        withExtendedLifetime(owner) {}
+    }
+
+    func testDamagedHistoryRequiresEndedCaptureAndReleasedOwner() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = try ScrollLibrary(root: root)
+        func damageHistoricalRecord() throws -> (URL, Data) {
+            let (session, store, owner) = try library.begin(axis: .vertical)
+            let url = root.appendingPathComponent(session.id.uuidString).appendingPathComponent("scroll-session.json")
+            let damaged = Data("{".utf8)
+            try damaged.write(to: url)
+            XCTAssertThrowsError(try library.begin(axis: .horizontal))
+            try store.finishCapture(taskID: session.taskID, owner: owner, reason: .unknown)
+            XCTAssertThrowsError(try library.begin(axis: .horizontal))
+            withExtendedLifetime(owner) {}
+            return (url, damaged)
+        }
+        let (url, damaged) = try damageHistoricalRecord()
+        let (healthy, _, owner) = try library.begin(axis: .horizontal)
+        XCTAssertEqual(try library.sessions().map(\.id), [healthy.id])
+        XCTAssertEqual(try Data(contentsOf: url), damaged)
+        withExtendedLifetime(owner) {}
+    }
+
+    private func testJPEG() throws -> Data {
+        let canvas = try XCTUnwrap(CGContext(data: nil, width: 20, height: 30, bitsPerComponent: 8,
+            bytesPerRow: 80, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        canvas.setFillColor(gray: 0.5, alpha: 1)
+        canvas.fill(CGRect(x: 0, y: 0, width: 20, height: 30))
+        let bytes = NSMutableData()
+        let writer = try XCTUnwrap(CGImageDestinationCreateWithData(bytes, "public.jpeg" as CFString, 1, nil))
+        CGImageDestinationAddImage(writer, try XCTUnwrap(canvas.makeImage()), nil)
+        XCTAssertTrue(CGImageDestinationFinalize(writer))
+        return bytes as Data
+    }
+
     func testUnknownCaptureSchemaSurvivesAutomaticCleanup() throws {
         let root=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer {try? FileManager.default.removeItem(at:root)}

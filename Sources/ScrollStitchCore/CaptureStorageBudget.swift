@@ -5,8 +5,6 @@ public enum CaptureStorageBudget {
     public static let taskBudget=1536*1024*1024
     // Leave room for one maximum-size image and file transactions after capture.
     public static let materialBudget=1024*1024*1024
-    public static let captureBudget=materialBudget-1024*1024
-    public static let chunkReserve=8*1024*1024
     public static func diskBytes(in directory:URL) throws -> Int {
         let keys:[URLResourceKey]=[.isRegularFileKey,.fileSizeKey,.isSymbolicLinkKey]
         guard let files=FileManager.default.enumerator(at:directory,includingPropertiesForKeys:keys) else { throw ScrollStitchError.storageFailure }

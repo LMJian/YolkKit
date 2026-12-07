@@ -1,23 +1,7 @@
 import Foundation
 
-/// Shared only so empty-startup recovery can validate known analysis metadata.
-public struct CaptureAnalysisSession:Codable {
-    public var version=2
-    public let runID:UUID
-    public let sourceIdentity:String
-    public let recipe:String
-    public let revision:UInt64
-    public init(runID:UUID,sourceIdentity:String,recipe:String,revision:UInt64) {
-        self.runID=runID;self.sourceIdentity=sourceIdentity;self.recipe=recipe;self.revision=revision
-    }
-    public func validate() throws {
-        guard version==2 else {throw ScrollStitchError.unsupportedSchema}
-        guard [sourceIdentity,recipe].allSatisfy({$0.count==64 && $0.allSatisfy(\.isHexDigit)}) else {throw ScrollStitchError.corruptData}
-    }
-}
-
 public enum CaptureAssemblyStatus: String, Codable, Sendable {
-    case complete, separated, staticFrame, noUsableContent, recoverableFailure
+    case complete, noUsableContent, recoverableFailure
 }
 
 public struct CaptureResultPage: Codable, Equatable, Sendable, Identifiable {
@@ -45,7 +29,7 @@ public struct CaptureResultSet: Codable, Equatable, Sendable {
     public let gaps:[String]
     /// Only complete output can bypass reconstruction when resuming a save.
     public var readyForPhotoSave: Bool {
-        (status == .complete || status == .staticFrame) && !pages.isEmpty && gaps.isEmpty
+        status == .complete && !pages.isEmpty && gaps.isEmpty
     }
     public init(taskID:UUID,revision:UInt64,sourceIdentity:String,recipe:String,selectionFingerprint:String,
                 status:CaptureAssemblyStatus,pages:[CaptureResultPage],gaps:[String]) {
@@ -58,10 +42,9 @@ public struct CaptureResultSet: Codable, Equatable, Sendable {
         guard hashes.allSatisfy({$0.count==64 && $0.allSatisfy(\.isHexDigit)}),pages.count<=512,
               Set(pages.map(\.id)).count==pages.count,Set(pages.map{$0.result.id}).count==pages.count,
               gaps.allSatisfy({!$0.isEmpty && $0.count<=240}) else { throw ResultExportError.invalidResult }
-        if status == .complete || status == .staticFrame {
+        if status == .complete {
             guard !pages.isEmpty,gaps.isEmpty,Set(pages.map(\.document)).count==1 else { throw ResultExportError.invalidResult }
         }
-        if status == .separated { guard pages.count>1,!gaps.isEmpty else { throw ResultExportError.invalidResult } }
         if status == .noUsableContent { guard pages.isEmpty else { throw ResultExportError.invalidResult } }
         var lastDocument = -1,lastPage = -1
         for page in pages {

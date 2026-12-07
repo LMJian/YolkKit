@@ -98,6 +98,30 @@ final class RenderTests: XCTestCase {
             XCTAssertEqual(result.sha256,try TaskStore.digest(url:result.url))
         }
     }
+    func testThinCropAtBottomEdgeUsesSelectedSourcePixels() throws {
+        let root = try directory(), store = try TaskStore(root: root), task = try store.createCollage()
+        let width = 4000, height = 1000
+        var pixels = [UInt8](repeating: 255, count: width * height * 4)
+        for index in stride(from: 0, to: pixels.count, by: 4) {
+            let isBottomRow = index >= (height - 1) * width * 4
+            pixels[index] = isBottomRow ? 255 : 0
+            pixels[index + 1] = 0
+            pixels[index + 2] = isBottomRow ? 0 : 255
+        }
+        let source = try fixture(root: root, width: width, height: height, color: [], pixels: pixels)
+        let second = try fixture(root: root, width: 1080, height: 2, color: [0, 255, 0, 255])
+        let assets = try [source, second].map { try ImageImporter.ingest($0, store: store, taskID: task.taskID) }
+        let edit = try store.commitEdit(EditSnapshot(taskID: task.taskID, assets: assets), expectedRevision: 0)
+        let cropped = try store.applyEdit(taskID: task.taskID, expectedRevision: edit.revision,
+            command: .crop(assets[0].id, CropRect(x: 0, y: height - 1, width: width, height: 1)))
+        guard case .ready(let plan) = try LayoutEngine.propose(taskID: task.taskID, revision: cropped.revision,
+            inputs: LayoutEngine.inputs(for: cropped)) else { return XCTFail("Expected a 1080 × 3 plan") }
+        let output = try ImageDecoder.raster(ImageRenderer.render(plan, store: store, format: .png).url)
+        XCTAssertEqual(output.size, try PixelSize(width: 1080, height: 3))
+        XCTAssertEqual(rgb(output, x: 540, y: 0), [255, 0, 0])
+        XCTAssertEqual(rgb(output, x: 540, y: 1), [0, 255, 0])
+    }
+
     func testTwentyImagesAndLastPixelRemainPresent() throws {
         let colors = (0..<20).map { [UInt8($0*10),UInt8(0),UInt8(0),UInt8(255)] }
         let (store,plan) = try setup(colors:colors)
@@ -206,21 +230,6 @@ final class RenderTests: XCTestCase {
         XCTAssertThrowsError(try ImageRenderer.render(plan,store:store,format:.png))
         XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath:directory.appendingPathComponent("temporary").path).isEmpty)
         XCTAssertEqual(try store.editSnapshot(taskID:plan.taskID).assets.count,2)
-    }
-    func testCaptureReadbackCanEncodeWhileRecoveryRunsUnderReaderLease() throws {
-        let root = try directory(), store = try TaskStore(root:root)
-        var session: (TaskManifest,FileLease)? = try store.beginCapture()
-        let id = session!.0.taskID
-        let url = try fixture(root:root,color:[255,0,0,255])
-        _ = try store.appendFrame(taskID:id,owner:session!.1,png:Data(contentsOf:url),size:PixelSize(width:10,height:20),pts:0)
-        try store.finishCapture(taskID:id,owner:session!.1,reason:.userStopped)
-        session = nil
-        let capture = try store.reconcileCapture(taskID:id)
-        guard case .ready(let plan) = try LayoutEngine.propose(taskID:id,revision:capture.sequence,
-            inputs:capture.frames.map { LayoutInput(asset:$0.asset) },kind:.capture) else { return XCTFail() }
-        let result = try ImageRenderer.render(plan,store:store,format:.png)
-        XCTAssertTrue(FileManager.default.fileExists(atPath:result.url.path))
-        XCTAssertEqual(try ImageDecoder.raster(result.url).size,try PixelSize(width:10,height:20))
     }
     func testOrientationSixRotatesActualPixelContentClockwise() throws {
         let root = try directory(), store = try TaskStore(root:root), task = try store.createCollage()

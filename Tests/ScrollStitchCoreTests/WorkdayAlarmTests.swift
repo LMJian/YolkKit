@@ -64,6 +64,16 @@ final class WorkdayCalendarTests: XCTestCase {
         XCTAssertEqual(result.occurrences.map(\.day), ["2026-12-30", "2026-12-31"])
         XCTAssertEqual(result.missingYears, [2027])
     }
+    func testBundled2027CoverageSchedulesMakeupAndSkipsRestDates() throws {
+        let current = try HolidayDataset.decode(annualBytes())
+        let next = try HolidayDataset.decode(Data(contentsOf: annualRoot.appendingPathComponent("2027.v1.json")))
+        let plan = try WorkdayPlanner.plan(rules: [.init()], datasets: [2026: current, 2027: next], now: date("2026-12-30"))
+        let days = Set(plan.occurrences.map(\.day))
+        XCTAssertTrue(plan.missingYears.isEmpty)
+        XCTAssertTrue(days.isSuperset(of: ["2026-12-31", "2027-01-04", "2027-01-31", "2027-02-14"]))
+        XCTAssertTrue(days.isDisjoint(with: ["2027-01-01", "2027-02-05", "2027-02-13"]))
+    }
+
     func testDateParsingAndBeijingTimeAreStrict() {
         for invalid in ["2026-02-29", "2026-02-30", "2026-13-01", "2026-2-01", "2026-00-00", "2026-01-01Z", "２０２６-01-01"] {
             XCTAssertNil(WorkdayClock.parse(invalid), invalid)
@@ -175,8 +185,10 @@ final class WorkdayStoreTests: XCTestCase {
         XCTAssertEqual(again, 0)
         let calls = await transport.calls
         XCTAssertEqual(calls.filter { $0 == url }.count, 1)
-        let originalIndex = try Data(contentsOf: annualRoot.appendingPathComponent("index.json"))
-        await transport.replace([endpoint:originalIndex])
+        let bundledBytes = try annualBytes()
+        let older = HolidayIndex(years: [.init(year: 2026, revision: 1, file: "2026.v1.json",
+            sha256: WorkdayClock.digest(bundledBytes))])
+        await transport.replace([endpoint: try JSONEncoder().encode(older)])
         try await store.refresh()
         XCTAssertEqual(store.years[2026]?.dataset.revision, 2)
     }
@@ -213,6 +225,7 @@ final class WorkdayStoreTests: XCTestCase {
 @MainActor
 private final class TestAlarmSystem: WorkdayAlarmSystem {
     var authorization: WorkdayAlarmAuthorization = .authorized
+    var readRequiresAuthorization = false
     var answer: WorkdayAlarmAuthorization = .authorized
     var stored: [UUID: WorkdaySystemAlarm] = [:]
     var scheduleCalls = 0, requests = 0, cancelCalls = 0, readCalls = 0
@@ -224,7 +237,9 @@ private final class TestAlarmSystem: WorkdayAlarmSystem {
     }
     func alarms() throws -> [WorkdaySystemAlarm] {
         readCalls += 1
-        if failRead { throw WorkdayError.scheduling("read error") }
+        if failRead || (readRequiresAuthorization && authorization != .authorized) {
+            throw WorkdayError.scheduling("read error")
+        }
         return Array(stored.values)
     }
     func schedule(_ occurrence: WorkdayAlarmOccurrence) async throws {
@@ -408,6 +423,23 @@ final class WorkdayEngineTests: XCTestCase {
         XCTAssertTrue(system.stored.isEmpty)
         XCTAssertEqual(restarted.state.rules.first?.enabled, false)
     }
+    func testFirstAuthorizationRereadsBeforeScheduling() async throws {
+        let root = try temporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let system = TestAlarmSystem()
+        system.authorization = .notDetermined
+        system.readRequiresAuthorization = true
+        let engine = try WorkdayAlarmEngine(file: root.appendingPathComponent("state"), system: system)
+        let rule = WorkdayAlarmRule(mode: .everyday)
+        let report = try await engine.reconcile(rules: [rule], datasets: [:], now: date("2026-10-21"),
+            requestPermission: true)
+        XCTAssertEqual(system.requests, 1)
+        XCTAssertEqual(system.readCalls, 3)
+        XCTAssertEqual(system.scheduleCalls, 64)
+        XCTAssertEqual(report.confirmed.count, 64)
+        XCTAssertTrue(report.issues.isEmpty)
+    }
+
     func testDeniedPermissionPersistsSettingsButReportsNoSuccess() async throws {
         let root = try temporaryRoot(); defer { try? FileManager.default.removeItem(at: root) }
         let system = TestAlarmSystem(); system.authorization = .notDetermined; system.answer = .denied

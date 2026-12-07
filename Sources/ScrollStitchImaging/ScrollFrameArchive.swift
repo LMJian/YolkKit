@@ -23,6 +23,7 @@ public final class ScrollFrameArchive: @unchecked Sendable {
     private var lastPTS: Double?
     private var bytes = 0
     private var sealed = false
+    private var frameWriteFailed = false
     public private(set) var paused = false
     public private(set) var frameCount = 0
     public var page: Int { max(0, input.segmentStarts.count - 1) }
@@ -70,9 +71,14 @@ public final class ScrollFrameArchive: @unchecked Sendable {
 
     public func seal() { sealed = true }
 
+    func sealAfterFrameWriteFailure() {
+        frameWriteFailed = true
+        seal()
+    }
+
     public func finish(complete: Bool) throws {
         sealed = true
-        input.complete = complete && frameCount > 0
+        input.complete = complete && !frameWriteFailed && frameCount > 0
         try input.validate(frameCount: frameCount)
         try captureWriteJSON(input, to: directory.appendingPathComponent("scroll-frames.json"))
         try store.finishCapture(taskID: taskID, owner: owner, reason: input.complete ? .userStopped : .unknown)

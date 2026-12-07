@@ -88,6 +88,31 @@ final class CapturePipelineTests: XCTestCase {
         XCTAssertTrue(input.complete);XCTAssertEqual(input.segmentStarts,[0,1])
         XCTAssertThrowsError(try archive.togglePage())
     }
+    func testFrameWriteFailureCannotSealAndPublishPrefixAsComplete() async throws {
+        let store = try storage()
+        func appendThenFinish() throws -> UUID {
+            let (task, owner) = try store.beginCapture()
+            let archive = try ScrollFrameArchive(store: store, taskID: task.taskID, owner: owner,
+                options: ScrollCaptureOptions(), topCropRatio: 0.075)
+            let size = try PixelSize(width: width, height: height)
+            for (index, offset) in [0, 160, 320].enumerated() {
+                try archive.append(jpeg: jpeg(image(offset)), size: size, pts: Double(index) * 0.3)
+            }
+            XCTAssertThrowsError(try archive.append(jpeg: Data([1, 2]), size: size, pts: 1))
+            archive.sealAfterFrameWriteFailure()
+            archive.seal()
+            try archive.finish(complete: true)
+            return task.taskID
+        }
+        let taskID = try appendThenFinish()
+        let snapshot = try store.captureSnapshot(taskID: taskID)
+        XCTAssertEqual(snapshot.phase, .interrupted)
+        XCTAssertEqual(snapshot.frames.count, 3)
+        let result = try await run((store, taskID))
+        XCTAssertEqual(result.status, .recoverableFailure)
+        XCTAssertFalse(result.readyForPhotoSave)
+    }
+
     func testEmptyPauseTransitionsDoNotInventPages() throws {
         let store=try storage(),pair=try store.beginCapture()
         let archive=try ScrollFrameArchive(store:store,taskID:pair.0.taskID,owner:pair.1,

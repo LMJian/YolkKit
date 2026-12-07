@@ -1,4 +1,3 @@
-import CaptureTestSupport
 import Foundation
 import CoreGraphics
 import CoreText
@@ -42,17 +41,32 @@ func write(_ image:CGImage) throws {
     CGImageDestinationAddImage(w,image,nil)
     guard CGImageDestinationFinalize(w) else { throw ScrollStitchError.storageFailure }
 }
-let capture=try TaskStore(root:root.appendingPathComponent("capture"))
-let session=try CaptureSession(store:capture,uptime:0)
-for i in 0..<22 {
-    try autoreleasepool {
-        try BenchmarkFixtures.writePNG(input,width:884,height:1920,offset:i*1000,seed:37)
-        _ = try session.process(.video,uptime:Double(i)) {
-            try OwnedVideoFrame(png:Data(contentsOf:input),size:PixelSize(width:884,height:1920),pts:Double(i))
+let capture = try ScrollLibrary(root: root.appendingPathComponent("scrolls"))
+do {
+    let (session, store, owner) = try capture.begin(axis: .vertical)
+    let archive = try ScrollFrameArchive(store: store, taskID: session.taskID, owner: owner,
+        options: .init(keepsStatusBar: true), topCropRatio: 0)
+    for index in 0..<22 {
+        try autoreleasepool {
+            try BenchmarkFixtures.writePNG(input, width: 884, height: 1920, offset: index * 1000, seed: 37)
+            let image = try ImageDecoder.normalized(input)
+            let bytes = NSMutableData()
+            guard let writer = CGImageDestinationCreateWithData(bytes, "public.jpeg" as CFString, 1, nil) else {
+                throw ScrollStitchError.storageFailure
+            }
+            CGImageDestinationAddImage(writer, image, nil)
+            guard CGImageDestinationFinalize(writer) else { throw ScrollStitchError.storageFailure }
+            try archive.append(jpeg: bytes as Data, size: PixelSize(width: image.width, height: image.height), pts: Double(index))
         }
     }
+    try archive.finish(complete: true)
+    var sealed = session
+    try sealed.apply(.selected)
+    try sealed.apply(.recordingStarted)
+    try sealed.apply(.finish)
+    try sealed.apply(.inputSealed)
+    try capture.save(sealed)
 }
-try session.finish(.unknown)
 for name in ["collage","unknown"] {
     let store=try TaskStore(root:root.appendingPathComponent(name)),task=try store.createCollage()
     var assets=[SourceAsset](),imports=[ImportRecord]()
@@ -67,7 +81,7 @@ for name in ["collage","unknown"] {
         guard case .ready(let plan)=try LayoutEngine.propose(taskID:task.taskID,revision:edit.revision,
             inputs:assets.map { LayoutInput(asset:$0) },spacingPx:8,background:.black) else { fatalError("Fixture exceeds budget") }
         let a=try ImageRenderer.render(plan,store:store,format:.png)
-        let fingerprint=TaskStore.digest(data:Data("\(task.taskID.uuidString)|\(edit.revision)|0|0|0|0|0|0".utf8))
+        let fingerprint = edit.resultFingerprint
         let r=try ResultManifest(taskID:task.taskID,revision:edit.revision,selectionFingerprint:fingerprint,
             path:AssetPath("exports/"+a.url.lastPathComponent),format:"png",size:a.size,sizeBytes:a.sizeBytes,sha256:a.sha256)
         try store.publishResult(r)
@@ -75,4 +89,4 @@ for name in ["collage","unknown"] {
     }
 }
 try FileManager.default.removeItem(at:input)
-print("Created isolated capture, collage, empty and injected-unknown fixtures; no Photos operation performed.")
+print("Created isolated screen-frame, collage and injected-unknown fixtures; no Photos operation performed.")

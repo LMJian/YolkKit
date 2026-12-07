@@ -9,7 +9,7 @@ enum ScrollControlPhase: String, Codable, Sendable {
         switch sessionPhase {
         case "choosing", "starting": self = .choosing
         case "recording": self = .recording
-        case "pausing", "paused": self = .paused
+        case "paused": self = .paused
         case "sealing", "processing", "saving": self = .processing
         default: self = .idle
         }

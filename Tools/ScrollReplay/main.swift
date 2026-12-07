@@ -82,10 +82,7 @@ private struct Corpus:Decodable {
                 let destination=tasks.appendingPathComponent(snapshot.taskID.uuidString)
                 // Copy only committed input, never previous outputs or caches.
                 // The original task remains read-only throughout the replay.
-                var names = ["capture.json"] + snapshot.frames.map { $0.asset.path.value }
-                if FileManager.default.fileExists(atPath: source.appendingPathComponent("scroll-frames.json").path) {
-                    names.append("scroll-frames.json")
-                }
+                let names = ["capture.json", "scroll-frames.json"] + snapshot.frames.map { $0.asset.path.value }
                 for name in names {
                     let target = try AssetPath(name).resolved(in: destination)
                     try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)

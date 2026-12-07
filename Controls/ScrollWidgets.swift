@@ -17,7 +17,7 @@ struct ScrollMainControl: ControlWidget {
             }
         }
         .displayName("卷轴")
-        .description("截取滚动内容，再次点击完成并自动保存。")
+        .description("开始滚动截图。在灵动岛点完成后自动保存。")
     }
 }
 struct ScrollNextPageControl: ControlWidget {

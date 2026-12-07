@@ -130,7 +130,7 @@ public struct ImportRecord: Codable, Equatable, Sendable, Identifiable {
 }
 
 public struct EditSnapshot: Codable, Equatable, Sendable {
-    public var schemaVersion = 1
+    public var schemaVersion = 2
     public let taskID: UUID
     public var revision: UInt64
     public var assets: [SourceAsset]
@@ -138,45 +138,32 @@ public struct EditSnapshot: Codable, Equatable, Sendable {
     public var crops: [AssetCropRecord] = []
     public var undo: EditUndo?
     public var activeImport: ImportBatchState?
-    public var committedAt: Date?
+    public var committedAt: Date
     public var unresolvedImports: Int { imports.filter { $0.asset == nil }.count }
     public var spacingPx: Int
     public var background: CanvasBackground
     public var widthMode: WidthMode
     public init(taskID: UUID, revision: UInt64 = 0, assets: [SourceAsset] = [],
-                spacingPx: Int = 0, background: CanvasBackground = .white, widthMode: WidthMode = .standard) {
-        self.taskID = taskID; self.revision = revision; self.assets = assets; self.imports = []
+                spacingPx: Int = 0, background: CanvasBackground = .white, widthMode: WidthMode = .standard, now: Date = Date()) {
+        self.taskID = taskID; self.revision = revision; self.assets = assets
+        imports = assets.map { asset in
+            var record = ImportRecord(id: asset.id)
+            record.asset = asset
+            record.issue = nil
+            return record
+        }
+        committedAt = Date(timeIntervalSince1970: (now.timeIntervalSince1970 * 1000).rounded() / 1000)
         self.spacingPx = spacingPx; self.background = background; self.widthMode = widthMode
     }
     public func validate() throws {
-        guard schemaVersion == 1 || schemaVersion == 2 else { throw ScrollStitchError.unsupportedSchema }
+        guard schemaVersion == 2 else { throw ScrollStitchError.unsupportedSchema }
+        guard committedAt.timeIntervalSince1970.isFinite else { throw ScrollStitchError.corruptData }
         try payload.validate()
-        if schemaVersion == 1 {
-            guard crops.isEmpty, undo == nil, activeImport == nil, committedAt == nil else { throw ScrollStitchError.corruptData }
-        } else {
-            guard imports.compactMap(\.asset)==assets, let committedAt, committedAt.timeIntervalSince1970.isFinite else { throw ScrollStitchError.corruptData }
-        }
         if let undo { try undo.payload.validate() }
         if let batch=activeImport {
             guard !batch.itemIDs.isEmpty, Set(batch.itemIDs).count==batch.itemIDs.count,
                   batch.itemIDs.allSatisfy({ id in imports.contains(where:{$0.id==id}) }) else { throw ScrollStitchError.corruptData }
         }
-    }
-    private enum CodingKeys: String, CodingKey { case schemaVersion, taskID, revision, assets, imports, spacingPx, background, widthMode, crops, undo, activeImport, committedAt }
-    public init(from decoder: any Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        schemaVersion = try c.decode(Int.self, forKey:.schemaVersion)
-        taskID = try c.decode(UUID.self, forKey:.taskID)
-        revision = try c.decode(UInt64.self, forKey:.revision)
-        assets = try c.decode([SourceAsset].self, forKey:.assets)
-        imports = try c.decodeIfPresent([ImportRecord].self, forKey:.imports) ?? []
-        spacingPx = try c.decode(Int.self, forKey:.spacingPx)
-        background = try c.decode(CanvasBackground.self, forKey:.background)
-        widthMode = try c.decode(WidthMode.self, forKey:.widthMode)
-        crops = schemaVersion == 2 ? try c.decode([AssetCropRecord].self,forKey:.crops) : (try c.decodeIfPresent([AssetCropRecord].self,forKey:.crops) ?? [])
-        undo = try c.decodeIfPresent(EditUndo.self,forKey:.undo)
-        activeImport = try c.decodeIfPresent(ImportBatchState.self,forKey:.activeImport)
-        committedAt = try c.decodeIfPresent(Date.self,forKey:.committedAt)
     }
 }
 

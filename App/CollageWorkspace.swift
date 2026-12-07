@@ -14,7 +14,6 @@ struct CollageWorkspaceView:View {
     @State private var openGenerated=false
     @State private var format=ImageFormat.jpeg
     @State private var zoomCommand=0
-    private var isCollage:Bool {model.snapshot.manifest?.kind == .collage}
     var body:some View {
         NavigationStack(path:$path) {
             home.navigationTitle("多图拼接").navigationBarTitleDisplayMode(.inline)
@@ -57,7 +56,7 @@ struct CollageWorkspaceView:View {
         }
         .onChange(of:model.snapshot.manifest?.taskID) {old,new in
             if new == nil {path=[]}
-            else if old == nil,isCollage {path=[.editor]}
+            else if old == nil {path=[.editor]}
         }
         .onReceive(NotificationCenter.default.publisher(for:UIApplication.didReceiveMemoryWarningNotification)) {_ in model.handleMemoryWarning()}
     }
@@ -68,22 +67,18 @@ struct CollageWorkspaceView:View {
                 Text("选择 2–20 张图片，调整顺序、裁剪和间距。").foregroundStyle(.secondary)
                 if model.snapshot.manifest != nil {
                     VStack(alignment:.leading,spacing:16) {
-                        Label(isCollage ? "上次的拼图":"历史录屏作品已保留",systemImage:"doc.richtext").font(.headline)
+                        Label("上次的拼图",systemImage:"doc.richtext").font(.headline)
                         if model.result != nil {
                             Button("查看作品") {path.append(.result)}.buttonStyle(PrimaryActionStyle())
                         }
-                        if isCollage {
-                            Button("继续制作") {path.append(.editor)}.buttonStyle(PrimaryActionStyle(secondary:true))
-                        } else {
-                            Text("原始素材和已有结果继续保留。新滚动截图从控制中心开始。").font(.subheadline).foregroundStyle(.secondary)
-                        }
+                        Button("继续制作") { path.append(.editor) }.buttonStyle(PrimaryActionStyle(secondary:true))
                         Button("清除本次素材",role:.destructive) {confirmClear=true}.disabled(model.operationLocked)
                         Button("导出诊断信息") { model.exportDiagnostics() }.disabled(model.operationLocked)
                     }.padding(20).background(.background,in:RoundedRectangle(cornerRadius:22))
                 } else {
                     Button("选择图片") {picker=CollagePickerRequest()}.buttonStyle(PrimaryActionStyle()).disabled(!model.storeReady || model.operationLocked)
                 }
-                if model.busy {processingProgress}
+                if model.busy { CollageWorkProgress(status: model.status, cancel: cancelWork) }
                 VStack(alignment: .leading, spacing: 12) {
                     Text("使用方法").font(.headline)
                     Text("选择图片后调整顺序、裁剪、间距和背景，再生成并保存拼图。")
@@ -96,46 +91,30 @@ struct CollageWorkspaceView:View {
             }.padding(24)
         }.background(Color(uiColor:.systemGroupedBackground))
     }
-    private var processingProgress:some View {
-        HStack {ProgressView();Text(model.status);Spacer();Button("取消") {openGenerated=false;model.cancel()}}.padding()
+    private func cancelWork() {
+        openGenerated = false
+        model.cancel()
     }
     private var editor:some View {
-        CollageEditorList(model:model,add:{openCollagePicker()},retry:{openCollagePicker(replacing:$0)},crop:{cropping=$0})
-            .navigationTitle("调整拼图").navigationBarTitleDisplayMode(.inline)
-            .safeAreaInset(edge:.bottom) {
-                VStack {
-                    if model.busy {processingProgress}
-                    Button("生成拼图") {openGenerated=true;model.generate(format:format)}.buttonStyle(PrimaryActionStyle())
-                        .disabled(!model.canEdit || (model.snapshot.edit?.assets.count ?? 0)<2 || (model.snapshot.edit?.unresolvedImports ?? 0)>0)
-                }.padding().background(.bar)
-            }.onAppear {model.prepareEditor()}
+        CollageEditorList(model: model, add: { openCollagePicker() }, retry: { openCollagePicker(replacing: $0) },
+                          crop: { cropping = $0 }, generate: {
+            openGenerated = true
+            model.generate(format: format)
+        }, cancel: cancelWork)
+        .navigationTitle("调整拼图")
+        .navigationBarTitleDisplayMode(.inline)
     }
     private func openCollagePicker(replacing:UUID? = nil) {
         guard model.canEdit,let edit=model.snapshot.edit else {return}
-        let limit=replacing == nil ? 20-edit.orderedImports.count:1
+        let limit=replacing == nil ? 20-edit.imports.count:1
         if limit>0 {picker=CollagePickerRequest(taskID:edit.taskID,revision:edit.revision,replacing:replacing,limit:limit)}
     }
     private var resultPage:some View {
         VStack(spacing:0) {
-            if let set=model.captureResultSet,set.pages.count>1 {
-                HStack {
-                    Button { model.showCapturePage(model.capturePageIndex-1) } label:{Image(systemName:"chevron.left").frame(width:44,height:44)}
-                        .accessibilityLabel("上一张").disabled(model.operationLocked || model.capturePageIndex==0)
-                    Spacer()
-                    Text("第 \(model.capturePageIndex+1) / \(set.pages.count) 张").monospacedDigit()
-                    Spacer()
-                    Button { model.showCapturePage(model.capturePageIndex+1) } label:{Image(systemName:"chevron.right").frame(width:44,height:44)}
-                        .accessibilityLabel("下一张").disabled(model.operationLocked || model.capturePageIndex+1==set.pages.count)
-                }.padding(.horizontal,16)
-            }
-            if let note=model.result?.completenessNote {
-                Label(note,systemImage:"exclamationmark.circle").font(.subheadline)
-                    .foregroundStyle(.orange).padding(16).frame(maxWidth:.infinity,alignment:.leading)
-            }
             HStack {
                 if let result=model.result { Text("\(result.format.uppercased()) · \(result.size.width) × \(result.size.height)").font(.caption).foregroundStyle(.secondary) }
                 Spacer()
-                if !model.isLegacyCapture { Button("导出选项") { outputOptions=true }.font(.subheadline).frame(minHeight:44).disabled(model.operationLocked) }
+                Button("导出选项") { outputOptions=true }.font(.subheadline).frame(minHeight:44).disabled(model.operationLocked)
             }.padding(.horizontal,20)
             if let preview=model.preview {
                 ZoomableResult(image:preview,zoomCommand:zoomCommand).overlay(alignment:.topTrailing) {
@@ -149,23 +128,19 @@ struct CollageWorkspaceView:View {
             }
         }
         .background(Color(uiColor:.systemGroupedBackground))
-        .navigationTitle(model.result?.completenessNote != nil ? "已完成的部分" : (isCollage ? "拼图预览" : "历史作品")).navigationBarTitleDisplayMode(.inline)
+        .navigationTitle("拼图预览").navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(true)
         .toolbar {
             ToolbarItem(placement:.topBarLeading) {
                 Button {
-                    if model.isLegacyCapture { path=[] }
-                    else if path.contains(.editor) { path.removeLast() } else { path=[.editor] }
+                    if path.contains(.editor) { path.removeLast() } else { path = [.editor] }
                 } label: {
-                    Text(model.isLegacyCapture ? "首页" : "调整").fixedSize()
-                }.accessibilityLabel(model.isLegacyCapture ? "返回首页" : "调整作品").disabled(model.operationLocked)
+                    Text("调整").fixedSize()
+                }.accessibilityLabel("调整作品").disabled(model.operationLocked)
             }
             ToolbarItem(placement:.topBarTrailing) {
                 Menu {
                     Button("回到首页",systemImage:"house") { path=[] }
-                    if (model.captureResultSet?.pages.count ?? 0)>1 {
-                        Button("分享全部图片",systemImage:"square.and.arrow.up.on.square") { model.shareImage(allPages:true) }
-                    }
                     if model.photoState == .saved { Button("再保存一份",systemImage:"square.and.arrow.down") { confirmRepeat=true } }
                     Button("导出诊断信息") { model.exportDiagnostics() }
                     Button("完成并清除本次素材",systemImage:"trash",role:.destructive) { confirmClear=true }
@@ -200,12 +175,7 @@ struct CollageWorkspaceView:View {
                 Button { model.shareImage() } label:{Label("分享",systemImage:"square.and.arrow.up")}
                     .buttonStyle(PrimaryActionStyle(secondary:true)).frame(maxWidth:125).disabled(model.operationLocked || model.result == nil)
             }
-            if (model.captureResultSet?.pages.count ?? 0)>1 {
-                if model.savingAllPages { Button("停止保存剩余图片") { model.stopSavingPages() } }
-                else { Button("保存全部图片到相册") { model.saveAllPages() }.disabled(model.operationLocked) }
-            }
-            Text(model.shareFeedback ?? (model.photoState == .saved ? "已保存到相册" :
-                (model.result?.completenessNote != nil ? "各段之间仍有缺口，当前保存和分享的是这一张" : (model.captureResultSet?.pages.count ?? 0)>1 ? "逐张查看并保存，也可在右上角分享全部图片" : "确认内容完整后，保存这张图片")))
+            Text(model.shareFeedback ?? (model.photoState == .saved ? "已保存到相册" : "确认内容完整后，保存这张图片"))
                 .font(.caption).foregroundStyle(model.photoState == .saved ? Color.green : Color.secondary)
         }.padding(.horizontal,20).padding(.vertical,14).background(.bar)
     }
@@ -216,7 +186,7 @@ struct CollageWorkspaceView:View {
         case .saved:return "已保存"
         case .unknown:return "检查后再保存"
         case .failed:return "重试保存"
-        default:return model.result?.completenessNote != nil ? "保存已完成部分" : "保存到相册"
+        default:return "保存到相册"
         }
     }
     private var optionsSheet:some View {
@@ -229,7 +199,7 @@ struct CollageWorkspaceView:View {
                 if let result=model.result {
                     Section("当前图片") { LabeledContent("尺寸",value:"\(result.size.width) × \(result.size.height) 像素");LabeledContent("文件大小",value:ByteCountFormatter.string(fromByteCount:Int64(result.sizeBytes),countStyle:.file)) }
                 }
-                if !model.isLegacyCapture { Section { Button("应用并生成") { outputOptions=false;openGenerated=true;model.applyExportFormat(format) }.disabled(!model.canEdit) } }
+                Section { Button("应用并生成") { outputOptions=false;openGenerated=true;model.applyExportFormat(format) }.disabled(!model.canEdit) }
             }.navigationTitle("导出选项").navigationBarTitleDisplayMode(.inline)
                 .toolbar { ToolbarItem(placement:.cancellationAction) { Button("关闭") { outputOptions=false } } }
         }.presentationDetents([.medium,.large])

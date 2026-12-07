@@ -136,7 +136,7 @@ import ImageIO
         guard type == .screen, let token = samples.token(for: stream) else { return }
         do { try samples.consume(buffer) }
         catch {
-            samples.archive?.seal()
+            samples.archive?.sealAfterFrameWriteFailure()
             Task { @MainActor [weak self] in
                 guard let self, self.generation == token, self.stream != nil, !self.stopping else { return }
                 await self.cancel(message: "画面保存中断，已保留现有素材。请检查剩余空间。")

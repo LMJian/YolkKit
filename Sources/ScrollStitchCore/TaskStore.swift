@@ -27,30 +27,11 @@ public enum StoreFaultPoint: Sendable, Equatable {
 public final class TaskStore: @unchecked Sendable {
     public let root: URL
     private let fault: (@Sendable (StoreFaultPoint) throws -> Void)?
-    /// Keep app-owned data inside Library so Apple's device file service can export it.
-    /// Move the pre-M0 location only when no capture, render or share owns its files.
+    /// Collage work lives in the App Group's Library directory.
     public static func inAppGroup(_ container: URL) throws -> TaskStore {
-        let library = try AssetPath("Library").resolved(in: container)
-        try FileManager.default.createDirectory(at: library, withIntermediateDirectories: true)
-        let locationLock = try FileLease(url: AssetPath("ScrollStitch-location.lock").resolved(in: library), nonblocking: false)
-        return try withExtendedLifetime(locationLock) {
-            let destination = try AssetPath("ScrollStitch").resolved(in: library)
-            let legacy = try AssetPath("ScrollStitch").resolved(in: container)
-            if FileManager.default.fileExists(atPath: legacy.path) {
-                // Never choose between two existing stores or overwrite either one.
-                guard !FileManager.default.fileExists(atPath: destination.path) else { throw ScrollStitchError.existingTask }
-                let capture = try FileLease(url: AssetPath("capture-owner.lock").resolved(in: legacy), nonblocking: true)
-                let share = try FileLease(url: AssetPath("share-owner.lock").resolved(in: legacy), nonblocking: true)
-                let transaction = try FileLease(url: AssetPath("coordination.lock").resolved(in: legacy), nonblocking: false)
-                try withExtendedLifetime((capture, share, transaction)) {
-                    // Both paths belong to the same App Group volume. moveItem refuses
-                    // an existing destination and preserves all snapshots and asset bytes.
-                    try FileManager.default.moveItem(at: legacy, to: destination)
-                }
-            }
-            return try TaskStore(root: destination)
-        }
+        try TaskStore(root: AssetPath("Library/ScrollStitch").resolved(in: container))
     }
+
     public init(root: URL, fault: (@Sendable (StoreFaultPoint) throws -> Void)? = nil) throws {
         self.root = root.standardizedFileURL; self.fault = fault
         guard self.root.resolvingSymlinksInPath().path == self.root.path else { throw ScrollStitchError.invalidPath }
@@ -83,7 +64,7 @@ public final class TaskStore: @unchecked Sendable {
         if kind == .capture {
             try Self.write(CaptureSnapshot(taskID: manifest.taskID, startedAt: now), to: directory.appendingPathComponent("capture.json"))
         } else {
-            try Self.write(EditSnapshot(taskID: manifest.taskID), to: directory.appendingPathComponent("edit.json"))
+            try Self.write(EditSnapshot(taskID: manifest.taskID, now: now), to: directory.appendingPathComponent("edit.json"))
         }
         try Self.write(manifest, to: file("current.json"))
         return manifest
@@ -95,69 +76,30 @@ public final class TaskStore: @unchecked Sendable {
         }
     }
     public func beginCapture(now: Date = Date()) throws -> (TaskManifest, FileLease) {
-        guard BuildMode.captureCreationEnabled else { throw ScrollStitchError.invalidSelection }
         let owner = try FileLease(url: file("capture-owner.lock"), nonblocking: true)
         return try transaction { (try create(.capture, now: now), owner) }
     }
     public func current() throws -> TaskManifest? { try transaction { try readCurrent() } }
-    /// A user-requested retry may retire an empty, stopped startup attempt. Keep
-    /// every byte in its original task directory; never discard a captured frame,
-    /// a recoverable video chunk, an edit, or an unrecognized file.
-    public func retireEmptyCaptureForRetry() throws {
+
+    func hasStoppedCapture() throws -> Bool {
         try transaction {
-            guard let manifest = try readCurrent() else { return }
-            let owners = [try FileLease(url: file("capture-owner.lock"), nonblocking: true),
-                          try FileLease(url: file("share-owner.lock"), nonblocking: true)]
-            try withExtendedLifetime(owners) {
-                guard manifest.kind == .capture, !manifest.deleting, !manifest.pendingCleanup else {
-                    throw ScrollStitchError.existingTask
-                }
-                let capture = try captureSnapshotUnlocked(taskID: manifest.taskID, verifyFiles: false)
-                guard capture.frames.isEmpty, capture.phase == .ended || capture.phase == .interrupted else {
-                    throw ScrollStitchError.existingTask
-                }
-                let directory = try taskDirectory(manifest.taskID)
-                let allowed = Set(["capture.json", "recording/index.json", "recording/timeline-v2.json", "analysis-v2/session.json", "result-set-v2.json"])
-                var emptyIdentity=try Data(contentsOf:directory.appendingPathComponent("capture.json"))
-                let archiveIndex=try AssetPath("recording/index.json").resolved(in:directory)
-                if FileManager.default.fileExists(atPath:archiveIndex.path) {emptyIdentity.append(try Data(contentsOf:archiveIndex))}
-                let identity=Self.digest(data:emptyIdentity)
-                guard let entries = FileManager.default.enumerator(atPath: directory.path) else {
-                    throw ScrollStitchError.storageFailure
-                }
-                for case let relative as String in entries {
-                    let entry = try AssetPath(relative).resolved(in: directory)
-                    let values = try entry.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
-                    guard values.isSymbolicLink != true else { throw ScrollStitchError.invalidPath }
-                    if values.isRegularFile == true {
-                        guard allowed.contains(relative) else { throw ScrollStitchError.existingTask }
-                        if relative == "analysis-v2/session.json" {
-                            let session=try JSONDecoder().decode(CaptureAnalysisSession.self,from:Data(contentsOf:entry))
-                            try session.validate()
-                            guard session.revision==capture.sequence,session.sourceIdentity==identity else {throw ScrollStitchError.existingTask}
-                        }
-                        if relative == "result-set-v2.json" {
-                            let result:CaptureResultSet=try Self.read(entry)
-                            try result.validate()
-                            guard result.taskID==manifest.taskID,result.revision==capture.sequence,result.sourceIdentity==identity,
-                                  result.status == .noUsableContent,result.pages.isEmpty else {throw ScrollStitchError.existingTask}
-                        }
-                        if relative == "recording/timeline-v2.json" {
-                            let timeline=try JSONDecoder().decode(CaptureTimeline.self,from:Data(contentsOf:entry))
-                            try timeline.validate()
-                            guard timeline.finished,timeline.acceptedSourceSamples.isEmpty,timeline.segmentHashes.isEmpty else { throw ScrollStitchError.existingTask }
-                        }
-                        if relative == "recording/index.json" {
-                            let index = try JSONDecoder().decode(CaptureVideoIndex.self, from: Data(contentsOf: entry))
-                            guard index.version == 1, index.finished, index.segments.isEmpty else { throw ScrollStitchError.existingTask }
-                        }
-                    }
-                }
-                // Atomic rename releases the current slot without deleting evidence.
-                try FileManager.default.moveItem(at: file("current.json"),
-                    to: directory.appendingPathComponent("retired-startup.json"))
+            guard let current = try readCurrent(), current.kind == .capture, !current.deleting else { return false }
+            let owner = try FileLease(url: file("capture-owner.lock"), nonblocking: true)
+            return try withExtendedLifetime(owner) {
+                let phase = try captureSnapshotUnlocked(taskID: current.taskID, verifyFiles: false).phase
+                return phase == .ended || phase == .interrupted
             }
         }
+    }
+
+    func hasSealedScrollInput(taskID: UUID) throws -> Bool {
+        let snapshot = try captureSnapshot(taskID: taskID, verifyFiles: false)
+        guard snapshot.phase == .ended, !snapshot.frames.isEmpty else { return false }
+        let url = try AssetPath("scroll-frames.json").resolved(in: taskDirectory(taskID))
+        guard FileManager.default.fileExists(atPath: url.path) else { return false }
+        let input = try JSONDecoder().decode(ScrollFrameInput.self, from: Data(contentsOf: url))
+        try input.validate(frameCount: snapshot.frames.count)
+        return input.complete
     }
     /// Call only for a confirmed user action; polling/readback must not renew the TTL.
     public func recordInteraction(taskID: UUID, now: Date = Date()) throws {
@@ -292,7 +234,6 @@ public final class TaskStore: @unchecked Sendable {
         guard value.taskID == taskID else { throw ScrollStitchError.corruptData }
         return value
     }
-    /// Legacy callers also get a single undo. Batch import uses its own token-checked commits.
     public func commitEdit(_ edit: EditSnapshot, expectedRevision: UInt64, now: Date = Date()) throws -> EditSnapshot {
         try edit.validate()
         for asset in edit.assets { try verify(asset,taskID:edit.taskID) }
@@ -330,22 +271,18 @@ public final class TaskStore: @unchecked Sendable {
         guard manifest.kind == .collage, !manifest.pendingCleanup else { throw ScrollStitchError.staleOperation }
         guard old.revision==expectedRevision, try readEdit(edit.taskID).revision==expectedRevision, expectedRevision<UInt64.max else { throw ScrollStitchError.revisionConflict }
         guard force || edit.payload != old.payload else { return old }
-        var next=edit; next.payload=edit.payload; next.schemaVersion=2; next.revision=expectedRevision+1
+        var next=edit; next.revision=expectedRevision+1
         next.committedAt=Date(timeIntervalSince1970:(now.timeIntervalSince1970*1000).rounded()/1000)
         if let label { next.undo=EditUndo(payload:old.payload,label:label) }
         try next.validate()
         let directory=try taskDirectory(next.taskID), url=directory.appendingPathComponent("edit.json")
-        let backup=directory.appendingPathComponent("edit-v1-backup.json")
-        if old.schemaVersion==1, !FileManager.default.fileExists(atPath:backup.path) {
-            try Self.atomicData(Data(contentsOf:url),to:backup)
-        }
         try fault?(.beforeEditReplace)
         try Self.write(next,to:url)
         // The edit is committed. A manifest/notification failure must not cause a retry
         // of the user's edit. TTL reads the committed timestamp until repair succeeds.
         do {
             try fault?(.afterEditReplace)
-            manifest.lastInteractionAt=max(manifest.lastInteractionAt,next.committedAt!)
+            manifest.lastInteractionAt=max(manifest.lastInteractionAt,next.committedAt)
             try Self.write(manifest,to:file("current.json"))
         } catch {
             let committed=try readEdit(next.taskID)
@@ -366,11 +303,11 @@ public final class TaskStore: @unchecked Sendable {
                     for i in value.imports.indices where value.imports[i].issue == .loading { value.imports[i].issue = .cancelled }
                     value.activeImport=nil
                     value=try persistEdit(value,old:old,expectedRevision:old.revision,label:nil,
-                                          now:old.committedAt ?? requireCurrent(taskID).lastInteractionAt,force:true)
+                                          now:old.committedAt,force:true)
                 }
                 var manifest=try requireCurrent(taskID)
-                if let committedAt=value.committedAt,committedAt>manifest.lastInteractionAt {
-                    manifest.lastInteractionAt=committedAt
+                if value.committedAt > manifest.lastInteractionAt {
+                    manifest.lastInteractionAt=value.committedAt
                     try? Self.write(manifest,to:file("current.json"))
                 }
                 return value
@@ -406,7 +343,7 @@ public final class TaskStore: @unchecked Sendable {
                     guard value.activeImport == nil else { throw ScrollStitchError.resourceBusy }
                     old=value
                 } else { guard try readCurrent() == nil, replacing == nil else { throw ScrollStitchError.existingTask } }
-                let previous=old?.orderedImports ?? []
+                let previous=old?.imports ?? []
                 if let replacing {
                     guard selections.count==1, previous.contains(where:{$0.id==replacing && $0.asset==nil}) else { throw ScrollStitchError.invalidSelection }
                 }
@@ -460,7 +397,7 @@ public final class TaskStore: @unchecked Sendable {
             guard (asset == nil) != (issue == nil), issue != .loading else { throw ScrollStitchError.invalidSelection }
             var next=old; next.imports[index].asset=asset; next.imports[index].issue=issue
             next.assets=next.imports.compactMap(\.asset)
-            return try persistEdit(next,old:old,expectedRevision:old.revision,label:nil,now:old.committedAt!,force:true)
+            return try persistEdit(next,old:old,expectedRevision:old.revision,label:nil,now:old.committedAt,force:true)
         }
     }
     @discardableResult public func finishImport(taskID: UUID, batchID: UUID) throws -> EditSnapshot {
@@ -470,7 +407,7 @@ public final class TaskStore: @unchecked Sendable {
             var next=old
             for i in next.imports.indices where next.imports[i].issue == .loading { next.imports[i].issue = .cancelled }
             next.activeImport=nil
-            return try persistEdit(next,old:old,expectedRevision:old.revision,label:nil,now:old.committedAt!,force:true)
+            return try persistEdit(next,old:old,expectedRevision:old.revision,label:nil,now:old.committedAt,force:true)
         }
     }
     /// Copies a picker-owned file while its provider callback is alive; never mutates the original.
@@ -519,9 +456,15 @@ public final class TaskStore: @unchecked Sendable {
             if manifest.kind == .collage, !manifest.deleting, !explicit {
                 // Fail closed for corrupt/unknown edit formats; never expire unreadable work.
                 let edit=try readEdit(taskID)
-                if let committedAt=edit.committedAt { manifest.lastInteractionAt=max(manifest.lastInteractionAt,committedAt) }
+                manifest.lastInteractionAt=max(manifest.lastInteractionAt,edit.committedAt)
             }
             guard explicit || manifest.pendingCleanup || manifest.deleting || now.timeIntervalSince(manifest.lastInteractionAt) >= 86_400 else { return false }
+
+            if manifest.kind == .collage, !explicit, !manifest.deleting {
+                // An unresolved Photos operation can outlive its file lease.
+                guard let ledger = try? photoLedger(taskID),
+                      !ledger.records.values.contains(where: { $0.phase == .writing }) else { return false }
+            }
             let owners: [FileLease]
             do {
                 owners = [try FileLease(url: file("capture-owner.lock"), nonblocking: true),
@@ -538,7 +481,6 @@ public final class TaskStore: @unchecked Sendable {
             }
         }
     }
-    // M1 result metadata is additive. Original capture/edit snapshots never migrate.
     private func assertResultRevision(_ result: ResultManifest, allowPendingCleanup: Bool = false) throws {
         try result.validate()
         let manifest=try requireCurrent(result.taskID)
@@ -699,7 +641,7 @@ public final class TaskStore: @unchecked Sendable {
             guard set.pages.allSatisfy({ ledger.records[$0.result.id]?.phase == .saved }),
                   !ledger.records.values.contains(where: { $0.phase == .writing }) else { return }
 
-            let folders = try ["assets", "exports", "temporary", "recording", "analysis-v2", "Outputs"].map {
+            let folders = try ["assets", "exports", "temporary", "Outputs"].map {
                 try AssetPath($0).resolved(in: directory)
             }.filter { manager.fileExists(atPath: $0.path) }
             if retired && folders.isEmpty { return }
@@ -708,22 +650,6 @@ public final class TaskStore: @unchecked Sendable {
             try withExtendedLifetime((captureOwner, shareOwner)) {
                 if !retired { try manager.moveItem(at: published, to: saved) }
                 for folder in folders { try manager.removeItem(at: folder) }
-            }
-        }
-    }
-    public func hasCaptureMedia(taskID:UUID) throws -> Bool {
-        try transaction {
-            if !(try captureSnapshotUnlocked(taskID:taskID,verifyFiles:false)).frames.isEmpty { return true }
-            let url=try taskDirectory(taskID).appendingPathComponent("recording/index.json")
-            if FileManager.default.fileExists(atPath:url.path) {
-                let index=try JSONDecoder().decode(CaptureVideoIndex.self,from:Data(contentsOf:url))
-                guard index.version==1 else { throw ScrollStitchError.unsupportedSchema }
-                if !index.segments.isEmpty {return true}
-            }
-            let recording=try AssetPath("recording").resolved(in:taskDirectory(taskID))
-            guard FileManager.default.fileExists(atPath:recording.path) else {return false}
-            return try FileManager.default.contentsOfDirectory(at:recording,includingPropertiesForKeys:[.fileSizeKey]).contains {
-                $0.lastPathComponent.hasSuffix(".partial.mov") && ((try? $0.resourceValues(forKeys:[.fileSizeKey]).fileSize) ?? 0)>0
             }
         }
     }

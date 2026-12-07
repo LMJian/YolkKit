@@ -1,0 +1,184 @@
+{
+  "schemaVersion": 1,
+  "region": "CN",
+  "year": 2027,
+  "revision": 1,
+  "timeZone": "Asia/Shanghai",
+  "source": {
+    "title": "国务院办公厅关于2027年部分节假日安排的通知",
+    "url": "https://chinajob.mohrss.gov.cn/h5/c/2026-11-09/635850.shtml",
+    "publishedAt": "2026-11-05"
+  },
+  "overrides": [
+    {
+      "date": "2027-01-01",
+      "kind": "rest",
+      "name": "元旦"
+    },
+    {
+      "date": "2027-01-02",
+      "kind": "rest",
+      "name": "元旦"
+    },
+    {
+      "date": "2027-01-03",
+      "kind": "rest",
+      "name": "元旦"
+    },
+    {
+      "date": "2027-01-31",
+      "kind": "work",
+      "name": "春节补班"
+    },
+    {
+      "date": "2027-02-05",
+      "kind": "rest",
+      "name": "春节"
+    },
+    {
+      "date": "2027-02-06",
+      "kind": "rest",
+      "name": "春节"
+    },
+    {
+      "date": "2027-02-07",
+      "kind": "rest",
+      "name": "春节"
+    },
+    {
+      "date": "2027-02-08",
+      "kind": "rest",
+      "name": "春节"
+    },
+    {
+      "date": "2027-02-09",
+      "kind": "rest",
+      "name": "春节"
+    },
+    {
+      "date": "2027-02-10",
+      "kind": "rest",
+      "name": "春节"
+    },
+    {
+      "date": "2027-02-11",
+      "kind": "rest",
+      "name": "春节"
+    },
+    {
+      "date": "2027-02-12",
+      "kind": "rest",
+      "name": "春节"
+    },
+    {
+      "date": "2027-02-13",
+      "kind": "rest",
+      "name": "春节"
+    },
+    {
+      "date": "2027-02-14",
+      "kind": "work",
+      "name": "春节补班"
+    },
+    {
+      "date": "2027-04-03",
+      "kind": "rest",
+      "name": "清明节"
+    },
+    {
+      "date": "2027-04-04",
+      "kind": "rest",
+      "name": "清明节"
+    },
+    {
+      "date": "2027-04-05",
+      "kind": "rest",
+      "name": "清明节"
+    },
+    {
+      "date": "2027-05-01",
+      "kind": "rest",
+      "name": "劳动节"
+    },
+    {
+      "date": "2027-05-02",
+      "kind": "rest",
+      "name": "劳动节"
+    },
+    {
+      "date": "2027-05-03",
+      "kind": "rest",
+      "name": "劳动节"
+    },
+    {
+      "date": "2027-05-04",
+      "kind": "rest",
+      "name": "劳动节"
+    },
+    {
+      "date": "2027-05-05",
+      "kind": "rest",
+      "name": "劳动节"
+    },
+    {
+      "date": "2027-05-08",
+      "kind": "work",
+      "name": "劳动节补班"
+    },
+    {
+      "date": "2027-06-09",
+      "kind": "rest",
+      "name": "端午节"
+    },
+    {
+      "date": "2027-09-15",
+      "kind": "rest",
+      "name": "中秋节"
+    },
+    {
+      "date": "2027-09-26",
+      "kind": "work",
+      "name": "国庆节补班"
+    },
+    {
+      "date": "2027-10-01",
+      "kind": "rest",
+      "name": "国庆节"
+    },
+    {
+      "date": "2027-10-02",
+      "kind": "rest",
+      "name": "国庆节"
+    },
+    {
+      "date": "2027-10-03",
+      "kind": "rest",
+      "name": "国庆节"
+    },
+    {
+      "date": "2027-10-04",
+      "kind": "rest",
+      "name": "国庆节"
+    },
+    {
+      "date": "2027-10-05",
+      "kind": "rest",
+      "name": "国庆节"
+    },
+    {
+      "date": "2027-10-06",
+      "kind": "rest",
+      "name": "国庆节"
+    },
+    {
+      "date": "2027-10-07",
+      "kind": "rest",
+      "name": "国庆节"
+    },
+    {
+      "date": "2027-10-09",
+      "kind": "work",
+      "name": "国庆节补班"
+    }
+  ]
+}

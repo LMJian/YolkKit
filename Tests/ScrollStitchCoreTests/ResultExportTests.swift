@@ -41,6 +41,26 @@ final class ResultExportTests: XCTestCase {
         try store.publishResult(result)
         return (store,result)
     }
+    func testAutomaticExpiryPreservesUnknownPhotosRecordAndResult() throws {
+        let (store, result) = try fixture()
+        let afterExpiry = Date().addingTimeInterval(86_401)
+        func startWriting() throws {
+            let access = try store.openResult(taskID: result.taskID, resultID: result.id)
+            XCTAssertEqual(try store.beginPhotoSave(access).phase, .writing)
+            XCTAssertFalse(try store.cleanup(taskID: result.taskID, explicit: false, now: afterExpiry))
+            XCTAssertEqual(try store.current()?.pendingCleanup, false)
+            withExtendedLifetime(access) {}
+        }
+        try startWriting()
+        let recovery = try WorkspaceRecovery.read(store, now: afterExpiry)
+        XCTAssertEqual(recovery.manifest?.taskID, result.taskID)
+        let access = try store.openResult(taskID: result.taskID, resultID: result.id)
+        let pending = try XCTUnwrap(store.photoSaveRecord(access))
+        XCTAssertEqual(pending.phase, .writing)
+        XCTAssertThrowsError(try store.beginPhotoSave(access))
+        XCTAssertEqual(try TaskStore.digest(url: access.url), result.sha256)
+    }
+
     func testResultRestoresOnlyMatchingRevisionSelectionAndBytes() throws {
         let (store,result)=try fixture()
         XCTAssertEqual(try store.currentResult(taskID:result.taskID,selectionFingerprint:result.selectionFingerprint),result)

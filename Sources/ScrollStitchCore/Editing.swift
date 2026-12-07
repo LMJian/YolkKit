@@ -28,7 +28,7 @@ public struct EditPayload: Codable, Equatable, Sendable {
               imports.count<=20, Set(imports.map(\.id)).count==imports.count,
               [0,8,16,24].contains(spacingPx),
               imports.allSatisfy({($0.asset == nil) == ($0.issue != nil)}),
-              imports.isEmpty || imports.compactMap(\.asset)==assets,
+              imports.compactMap(\.asset)==assets,
               crops.count<=assets.count, Set(crops.map(\.assetID)).count==crops.count else { throw ScrollStitchError.corruptData }
         try assets.forEach { try $0.validate() }
         for crop in crops {
@@ -50,14 +50,12 @@ public enum EditCommand: Sendable {
     case options(spacing: Int?, background: CanvasBackground?, width: WidthMode?)
 }
 public extension EditSnapshot {
-    var orderedImports: [ImportRecord] {
-        if !imports.isEmpty || assets.isEmpty { return imports }
-        return assets.map { asset in
-            var record=ImportRecord(id:asset.id); record.asset=asset; record.issue=nil; return record
-        }
+    var resultFingerprint: String {
+        TaskStore.digest(data: Data("\(taskID.uuidString)|\(revision)|0|0|0|0|0|0".utf8))
     }
+
     var payload: EditPayload {
-        get { EditPayload(assets:assets,imports:orderedImports,crops:crops,spacingPx:spacingPx,background:background,widthMode:widthMode) }
+        get { EditPayload(assets:assets,imports:imports,crops:crops,spacingPx:spacingPx,background:background,widthMode:widthMode) }
         set {
             assets=newValue.assets; imports=newValue.imports; crops=newValue.crops
             spacingPx=newValue.spacingPx; background=newValue.background; widthMode=newValue.widthMode
@@ -69,7 +67,7 @@ public extension EditSnapshot {
     /// No-op operations deliberately leave revision and the previous undo untouched.
     func applying(_ command: EditCommand) throws -> (EditSnapshot, String) {
         guard activeImport == nil else { throw ScrollStitchError.resourceBusy }
-        var next=self; next.imports=orderedImports
+        var next=self
         let label: String
         switch command {
         case .reorder(let ids):
@@ -120,8 +118,15 @@ public final class ImportBatchAccess: @unchecked Sendable {
     }
 }
 
-public extension CaptureInsets {
-    func adjustingForCollage(edge: String, to value: Int, in size: PixelSize) -> CaptureInsets {
+public struct CollageInsets: Equatable, Sendable {
+    public var top: Int, bottom: Int, left: Int, right: Int
+    public init(top: Int = 0, bottom: Int = 0, left: Int = 0, right: Int = 0) {
+        self.top=top;self.bottom=bottom;self.left=left;self.right=right
+    }
+}
+
+public extension CollageInsets {
+    func adjusting(edge: String, to value: Int, in size: PixelSize) -> CollageInsets {
         var next=self
         switch edge {
         case "top": next.top=max(0,min(value,size.height-bottom-1))
@@ -132,7 +137,7 @@ public extension CaptureInsets {
         }
         return next
     }
-    func draggingForCollage(edge: String, translation: Double, displayedLength: Double, in size: PixelSize) -> CaptureInsets {
+    func dragging(edge: String, translation: Double, displayedLength: Double, in size: PixelSize) -> CollageInsets {
         guard translation.isFinite,displayedLength.isFinite,displayedLength>0 else { return self }
         let vertical=edge == "top" || edge == "bottom"
         let base=edge == "top" ? top:edge == "bottom" ? bottom:edge == "left" ? left:right
@@ -140,6 +145,6 @@ public extension CaptureInsets {
         let value=Double(base)+((edge == "right" || edge == "bottom") ? -delta:delta)
         // Floor each removed margin: the kept far edge consequently rounds outward.
         let bounded=max(0,min(value,Double(vertical ? size.height:size.width)))
-        return adjustingForCollage(edge:edge,to:Int(bounded.rounded(.down)),in:size)
+        return adjusting(edge:edge,to:Int(bounded.rounded(.down)),in:size)
     }
 }

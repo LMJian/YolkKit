@@ -73,7 +73,7 @@ import WidgetKit
 
     func toggle() async {
         if native.choosing { native.represent(); await native.waitForPicker(); return }
-        if let phase = session?.phase, [.starting, .recording, .pausing, .paused].contains(phase) {
+        if let phase = session?.phase, [.starting, .recording, .paused].contains(phase) {
             await finish(); return
         }
         guard !operation, !active, worker == nil, native.idle else { return }
@@ -132,7 +132,7 @@ import WidgetKit
     }
     func finish() async {
         if operation {
-            if let phase = session?.phase, [.starting, .recording, .pausing, .paused].contains(phase) { pendingFinish = true }
+            if let phase = session?.phase, [.starting, .recording, .paused].contains(phase) { pendingFinish = true }
             return
         }
         guard let phase = session?.phase, [.recording, .paused, .starting].contains(phase) else { return }
@@ -182,6 +182,9 @@ import WidgetKit
                 if self.session?.phase == .processing {try self.transition(.reconstructed)}
                 await self.announce("正在保存到照片…")
                 let results=set.pages.map(\.result)
+                // A cancelled batch can stop before reading its first page.
+                // Published state from an earlier capture must not classify it.
+                self.photos.restore(nil)
                 let count=await self.photos.saveAll(store:store,results:results,
                     requestPermission:UIApplication.shared.applicationState == .active,
                     cancelled:{cancellation.isCancelled})
@@ -283,7 +286,7 @@ import WidgetKit
                 let access=try store.openResult(taskID:value.taskID,resultID:result.id)
                 if try store.photoSaveRecord(access)?.phase == .writing {unknown=true}
             }
-            value.recover(hasResult:set?.readyForPhotoSave == true,hasUncertainPhotoWrite:unknown)
+            try value.recover(from: store, hasResult: set?.readyForPhotoSave == true, hasUncertainPhotoWrite: unknown)
             try library.save(value);self.session=value;self.store=store
             if value.phase == .processing || value.phase == .saving {launchProcessing()}
             else {
@@ -317,22 +320,10 @@ import WidgetKit
             case .permissionRequired, .saveUncertain: return true
             case .failed:
                 guard let store = try? library.store(for: work.id) else { return false }
-                if hasSealedInput(work, in: store) { return true }
-                // Earlier captures may have a complete result but no frame settings file.
-                guard (try? store.captureSnapshot(taskID: work.taskID, verifyFiles: false))?.phase == .ended else {
-                    return false
-                }
-                return (try? store.captureResultSet(taskID: work.taskID,
-                    selectionFingerprint: work.selectionFingerprint))?.readyForPhotoSave == true
+                return (try? work.retrying(in: store)) != nil
             default: return false
             }
         }
-    }
-    private func hasSealedInput(_ work: ScrollSession, in store: TaskStore) -> Bool {
-        guard let directory = try? store.taskDirectory(work.taskID),
-              let data = try? Data(contentsOf: directory.appendingPathComponent("scroll-frames.json")),
-              let input = try? JSONDecoder().decode(ScrollFrameInput.self, from: data) else { return false }
-        return input.complete
     }
     /// Explicit recovery is available only for a sealed input or completed
     /// result. The durable photo ledger still blocks uncertain writes.
@@ -340,13 +331,12 @@ import WidgetKit
         guard !operation, !active, worker == nil, let library else { return }
         do {
             let store=try library.store(for:work.id)
-            let result=try store.captureResultSet(taskID:work.taskID,
-                selectionFingerprint:work.selectionFingerprint)
-            guard result?.readyForPhotoSave == true || hasSealedInput(work, in: store) else {
+            guard let current = try library.sessions().first(where: { $0.id == work.id }) else {
+                throw ScrollStitchError.wrongTask
+            }
+            guard let value = try current.retrying(in: store) else {
                 errorMessage="录制未完整封存，原始素材已保留，可重新开始截图。";return
             }
-            guard var value=try library.sessions().first(where:{$0.id==work.id}) else {throw ScrollStitchError.wrongTask}
-            try value.retryKnownFailure(hasResult:result?.readyForPhotoSave == true)
             try library.save(value);session=value;self.store=store;errorMessage=nil
             launchProcessing()
         } catch {errorMessage="当前记录不能自动重试，原始素材和保存记录已保留。"}

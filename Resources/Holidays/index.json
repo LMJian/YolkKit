@@ -7,6 +7,12 @@
       "revision": 1,
       "file": "2026.v1.json",
       "sha256": "1762ed0a97ca0d717400b590b0ae2f1e8c89cf773025ba533f61a66fb8a945e2"
+    },
+    {
+      "year": 2027,
+      "revision": 1,
+      "file": "2027.v1.json",
+      "sha256": "59d1eee1459df635939edd92913b4c3cc5154bbeedc67c480cf390583e7901bc"
     }
   ]
 }

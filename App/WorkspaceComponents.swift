@@ -36,9 +36,8 @@ struct GuideStep: View {
 struct CropCanvas: View {
     let image:UIImage
     let size:PixelSize
-    let insets:CaptureInsets
+    let insets:CollageInsets
     let enabled:Bool
-    var collage=false
     let change:(String,Int)->Void
     @State private var draggingEdge:String?
     @State private var translation:CGFloat=0
@@ -65,9 +64,8 @@ struct CropCanvas: View {
             }.clipShape(RoundedRectangle(cornerRadius:16))
         }
     }
-    private func dragged(edge:String,translation:Double,length:Double)->CaptureInsets {
-        collage ? insets.draggingForCollage(edge:edge,translation:translation,displayedLength:length,in:size) :
-            insets.dragging(edge:edge,translation:translation,displayedLength:length,in:size)
+    private func dragged(edge:String,translation:Double,length:Double)->CollageInsets {
+        insets.dragging(edge:edge,translation:translation,displayedLength:length,in:size)
     }
     private func handle(_ edge:String,title:String,value:Int,length:CGFloat,point:CGPoint)->some View {
         let vertical=edge == "top" || edge == "bottom"

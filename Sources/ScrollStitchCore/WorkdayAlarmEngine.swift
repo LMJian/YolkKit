@@ -81,14 +81,31 @@ public final class WorkdayAlarmEngine {
         defer { isBusy = false }
         let rules = rules ?? state.rules
         let plan = try WorkdayPlanner.plan(rules: rules, datasets: datasets, now: now)
+        var issues = [String](), actual = [WorkdaySystemAlarm]()
+        var initialRead = Result { try system.alarms() }
+        var authorization = system.authorization
+        var needsAuthorization = requestPermission && authorization == .notDetermined &&
+            plan.occurrences.contains { !state.completed.contains($0.id) }
+        if case .failure = initialRead, needsAuthorization {
+            needsAuthorization = false
+            do {
+                authorization = try await system.requestAuthorization()
+                if authorization == .authorized { initialRead = Result { try system.alarms() } }
+            } catch { issues.append(error.localizedDescription) }
+        }
+        let initialReadSucceeded: Bool
+        switch initialRead {
+        case .success(let alarms):
+            actual = alarms
+            initialReadSucceeded = true
+        case .failure(let error):
+            issues.append("无法读取系统闹钟：\(error.localizedDescription)")
+            initialReadSucceeded = false
+        }
+
         let desired = plan.occurrences.filter { !state.completed.contains($0.id) }
         let desiredIDs = Set(desired.map(\.id))
         let oldOwned = Dictionary(uniqueKeysWithValues: state.owned.map { ($0.id, $0) })
-
-        var issues = [String](), actual = [WorkdaySystemAlarm]()
-        var initialReadSucceeded = false
-        do { actual = try system.alarms(); initialReadSucceeded = true }
-        catch { issues.append("无法读取系统闹钟：\(error.localizedDescription)") }
 
         // Make room only for ownership the system has confirmed absent. This
         // read must precede the limit so a full journal can recover across days.
@@ -120,8 +137,7 @@ public final class WorkdayAlarmEngine {
             }
         }
 
-        var authorization = system.authorization
-        if requestPermission && authorization == .notDetermined && !desired.isEmpty {
+        if needsAuthorization {
             do { authorization = try await system.requestAuthorization() }
             catch { issues.append(error.localizedDescription) }
         }

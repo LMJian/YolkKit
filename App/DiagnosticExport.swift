@@ -30,21 +30,11 @@ final class DiagnosticExport: @unchecked Sendable, Identifiable {
             "measurement_scope":"main_app_process; not extension memory; not a M0 acceptance report"
         ]
         if let renderSeconds { report["last_render_elapsed_seconds"] = renderSeconds }
-        if manifest.kind == .capture {
-            let capture = BuildMode.captureCreationEnabled ? try store.reconcileCapture(taskID:taskID)
-                : try store.captureSnapshot(taskID:taskID,verifyFiles:false)
-            report["frame_count"] = capture.frames.count; report["capture_phase"] = capture.phase.rawValue
-            report["capture_end_reason"] = capture.endReason?.rawValue ?? "pending"
-            let firstPTS=capture.frames.first?.monotonicPTS ?? 0
-            report["frames"] = capture.frames.map { ["ordinal":$0.ordinal,"elapsed_seconds":max(0,$0.monotonicPTS-firstPTS),
-                "width":$0.asset.size.width,"height":$0.asset.size.height,"sha256":$0.asset.sha256] as [String:Any] }
-        } else {
-            let edit = try store.editSnapshot(taskID:taskID)
-            report["image_count"] = edit.assets.count; report["unfinished_count"] = edit.unresolvedImports
-            report["revision"] = edit.revision
-            report["images"] = edit.assets.enumerated().map { index, asset in
-                ["ordinal":index,"width":asset.size.width,"height":asset.size.height,"sha256":asset.sha256] as [String:Any]
-            }
+        let edit = try store.editSnapshot(taskID:taskID)
+        report["image_count"] = edit.assets.count; report["unfinished_count"] = edit.unresolvedImports
+        report["revision"] = edit.revision
+        report["images"] = edit.assets.enumerated().map { index, asset in
+            ["ordinal":index,"width":asset.size.width,"height":asset.size.height,"sha256":asset.sha256] as [String:Any]
         }
         let url = try AssetPath("temporary/diagnostic-" + UUID().uuidString + ".json").resolved(in:directory)
         let data = try JSONSerialization.data(withJSONObject:report,options:[.prettyPrinted,.sortedKeys])

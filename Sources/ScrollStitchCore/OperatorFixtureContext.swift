@@ -4,7 +4,7 @@ import Foundation
 /// Normal users never enter it; it cannot select an arbitrary path or mutate source data.
 public enum OperatorFixtureContext {
     private static let key="m1OperatorFixture"
-    private static let allowed:Set<String>=["blank","capture","collage","unknown","fixed-bars"]
+    private static let allowed:Set<String>=["blank","collage","unknown"]
     public static func resolve(arguments:[String], preferences:UserDefaults = .standard) -> String? {
         guard BuildMode.operatorToolsEnabled else { return nil }
         if arguments.contains("--m1-production") {

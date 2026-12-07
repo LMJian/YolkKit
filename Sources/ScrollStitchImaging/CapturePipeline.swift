@@ -81,14 +81,9 @@ public enum CapturePipeline {
         guard verified.sequence == snapshot.sequence else { throw ScrollStitchError.staleOperation }
         let settingsURL = directory.appendingPathComponent("scroll-frames.json")
         var identityBytes = try Data(contentsOf: directory.appendingPathComponent("capture.json"))
-        let input: ScrollFrameInput
-        if FileManager.default.fileExists(atPath: settingsURL.path) {
-            let data = try Data(contentsOf: settingsURL); identityBytes.append(data)
-            input = try JSONDecoder().decode(ScrollFrameInput.self, from: data)
-        } else {
-            var value = try ScrollFrameInput(options: ScrollCaptureOptions(), topCropRatio: 0.075)
-            value.complete = snapshot.phase == .ended; input = value
-        }
+        let settings = try Data(contentsOf: settingsURL)
+        identityBytes.append(settings)
+        let input = try JSONDecoder().decode(ScrollFrameInput.self, from: settings)
         try input.validate(frameCount: snapshot.frames.count)
         let sealedComplete = input.complete && snapshot.phase == .ended
         let identity = TaskStore.digest(data: identityBytes)

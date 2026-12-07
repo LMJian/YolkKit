@@ -27,52 +27,20 @@ final class TaskStoreTests: XCTestCase {
         process.arguments = [root.path,operation,signal.path]
         try process.run(); return process
     }
-    func testCollageEditionPreservesExpiredCaptureAndItsVerifiedResult() throws {
-        let store = try TaskStore(root:directory()), old = Date(timeIntervalSince1970:100)
-        var session: (TaskManifest,FileLease)? = try store.beginCapture(now:old)
-        let id = try XCTUnwrap(session).0.taskID, bytes = try png()
-        _ = try store.appendFrame(taskID:id,owner:session!.1,png:bytes,size:PixelSize(width:20,height:10),pts:1)
-        try store.finishCapture(taskID:id,owner:session!.1,reason:.unknown,now:old)
-        session=nil
-        let capture = try store.captureSnapshot(taskID:id), dir = try store.taskDirectory(id)
-        let output = dir.appendingPathComponent("exports/legacy.png")
-        try bytes.write(to:output)
-        let result = try ResultManifest(taskID:id,revision:capture.sequence,
-            selectionFingerprint:TaskStore.digest(data:Data("legacy selection".utf8)),path:AssetPath("exports/legacy.png"),
-            format:"png",size:PixelSize(width:20,height:10),sizeBytes:bytes.count,sha256:TaskStore.digest(data:bytes))
-        try store.publishResult(result)
-        let files=[store.root.appendingPathComponent("current.json"),dir.appendingPathComponent("capture.json"),
-                   dir.appendingPathComponent("result-v1.json"),try capture.frames[0].asset.path.resolved(in:dir),output]
-        let before=try files.map { try Data(contentsOf:$0) }
-        for _ in 0..<2 {
-            let recovered=try WorkspaceRecovery.read(store,captureCreationEnabled:false,now:old.addingTimeInterval(100_000))
-            XCTAssertEqual(recovered.manifest?.taskID,id)
-            XCTAssertEqual(recovered.capture,capture)
-            XCTAssertNil(recovered.edit)
-            XCTAssertEqual(try store.currentResult(taskID:id,selectionFingerprint:result.selectionFingerprint),result)
-            let access=try store.openResult(taskID:id,resultID:result.id)
-            XCTAssertEqual(try Data(contentsOf:access.url),bytes)
-        }
-        XCTAssertEqual(try files.map { try Data(contentsOf:$0) },before)
-        // A corrupt output remains a cache miss; recovery never deletes input or generates a replacement.
-        try Data([0,1,2]).write(to:output)
-        _=try WorkspaceRecovery.read(store,captureCreationEnabled:false,now:old.addingTimeInterval(200_000))
-        XCTAssertNil(try store.currentResult(taskID:id,selectionFingerprint:result.selectionFingerprint))
-        XCTAssertEqual(try Data(contentsOf:files[3]),bytes)
-        XCTAssertEqual(try store.current()?.taskID,id)
-    }
-    func testLegacyReadDoesNotReconcileAbandonedCaptureAndCollageExpiryIsUnchanged() throws {
-        let store=try TaskStore(root:directory()),old=Date(timeIntervalSince1970:100)
-        var session:(TaskManifest,FileLease)?=try store.beginCapture(now:old)
-        let id=try XCTUnwrap(session).0.taskID
-        session=nil // Simulate an absent writer; this edition must not rewrite capture state.
-        let before=try store.captureSnapshot(taskID:id)
-        let recovered=try WorkspaceRecovery.read(store,captureCreationEnabled:false,now:old.addingTimeInterval(100_000))
-        XCTAssertEqual(recovered.capture,before)
-        XCTAssertNil(try store.currentResult(taskID:id,selectionFingerprint:TaskStore.digest(data:Data())))
-        XCTAssertTrue(try store.cleanup(taskID:id,explicit:true))
-        _=try store.createCollage(now:old)
-        XCTAssertNil(try WorkspaceRecovery.read(store,captureCreationEnabled:false,now:old.addingTimeInterval(100_000)).manifest)
+    func testCollageWorkspaceRejectsCaptureWithoutChangingFiles() throws {
+        let store = try TaskStore(root: directory()), old = Date(timeIntervalSince1970: 100)
+        let (task, owner) = try store.beginCapture(now: old)
+        let raw = try png()
+        let frame = try store.appendFrame(taskID: task.taskID, owner: owner, png: raw,
+            size: PixelSize(width: 20, height: 10), pts: 1)
+        let directory = try store.taskDirectory(task.taskID)
+        let files = [store.root.appendingPathComponent("current.json"),
+                     directory.appendingPathComponent("capture.json"),
+                     try frame.asset.path.resolved(in: directory)]
+        let before = try files.map { try Data(contentsOf: $0) }
+        XCTAssertThrowsError(try WorkspaceRecovery.read(store, now: .distantFuture))
+        XCTAssertEqual(try files.map { try Data(contentsOf: $0) }, before)
+        withExtendedLifetime(owner) {}
     }
     func testPersistedTimesUseUnixMillisecondsAndOnlyExplicitInteractionRenewsTTL() throws {
         let store = try TaskStore(root:directory()), time = Date(timeIntervalSince1970:1_800_000_000.125)
@@ -145,7 +113,7 @@ final class TaskStoreTests: XCTestCase {
         try png().write(to:source); let originalDigest = try TaskStore.digest(url:source)
         let store = try TaskStore(root:root), task = try store.createCollage()
         let asset = try store.importAsset(from:source,taskID:task.taskID,size:PixelSize(width:20,height:10))
-        var edit = try store.editSnapshot(taskID:task.taskID); edit.assets = [asset]
+        let edit = EditSnapshot(taskID: task.taskID, assets: [asset])
         let saved = try store.commitEdit(edit,expectedRevision:0)
         XCTAssertEqual(saved.revision,1)
         XCTAssertThrowsError(try store.commitEdit(edit,expectedRevision:0))
@@ -170,9 +138,11 @@ final class TaskStoreTests: XCTestCase {
         let root=try directory(), source=root.appendingPathComponent("original.png")
         try png().write(to:source)
         let store=try TaskStore(root:root), task=try store.createCollage(now:now)
-        var edit=try store.editSnapshot(taskID:task.taskID)
-        for _ in 0..<2 { edit.assets.append(try store.importAsset(from:source,taskID:task.taskID,size:PixelSize(width:20,height:10))) }
-        return (store,try store.commitEdit(edit,expectedRevision:edit.revision,now:now))
+        let assets = try (0..<2).map { _ in
+            try store.importAsset(from: source, taskID: task.taskID, size: PixelSize(width: 20, height: 10))
+        }
+        let edit = EditSnapshot(taskID: task.taskID, assets: assets, now: now)
+        return (store, try store.commitEdit(edit, expectedRevision: edit.revision, now: now))
     }
     func testM2CropReorderDeleteUndoSurvivesReopenAndNoOp() throws {
         let (store,initial)=try editableStore(), id=initial.taskID, asset=initial.assets[0]
@@ -207,10 +177,9 @@ final class TaskStoreTests: XCTestCase {
         XCTAssertEqual(try store.editSnapshot(taskID:initial.taskID),committed)
         XCTAssertFalse(try store.cleanup(taskID:initial.taskID,explicit:false,now:later.addingTimeInterval(1)))
     }
-    func testM2MigrationAndCorruptUndoDoNotLoseCurrentWork() throws {
+    func testCorruptUndoDoesNotLoseCurrentWork() throws {
         let (store,initial)=try editableStore()
         let dir=try store.taskDirectory(initial.taskID)
-        XCTAssertTrue(FileManager.default.fileExists(atPath:dir.appendingPathComponent("edit-v1-backup.json").path))
         let changed=try store.applyEdit(taskID:initial.taskID,expectedRevision:initial.revision,command:.remove(initial.imports[0].id))
         // Only the undo-only source is damaged. Current work remains readable.
         try Data("broken".utf8).write(to:initial.assets[0].path.resolved(in:dir))
@@ -290,39 +259,32 @@ final class TaskStoreTests: XCTestCase {
     }
 
     func testM2CropDragRoundsOutwardAndKeepsOnePixel() throws {
-        let size=try PixelSize(width:100,height:200), insets=CaptureInsets()
-        let left=insets.draggingForCollage(edge:"left",translation:1.9,displayedLength:100,in:size)
+        let size=try PixelSize(width:100,height:200), insets=CollageInsets()
+        let left=insets.dragging(edge:"left",translation:1.9,displayedLength:100,in:size)
         XCTAssertEqual(left.left,1)
-        let bottom=insets.draggingForCollage(edge:"bottom",translation:-1.9,displayedLength:200,in:size)
+        let bottom=insets.dragging(edge:"bottom",translation:-1.9,displayedLength:200,in:size)
         XCTAssertEqual(bottom.bottom,1)
-        let narrow=insets.adjustingForCollage(edge:"left",to:1000,in:size).adjustingForCollage(edge:"top",to:1000,in:size)
+        let narrow=insets.adjusting(edge:"left",to:1000,in:size).adjusting(edge:"top",to:1000,in:size)
         XCTAssertEqual(narrow.left,99); XCTAssertEqual(narrow.top,199)
-        XCTAssertEqual(insets.draggingForCollage(edge:"top",translation:.nan,displayedLength:100,in:size),insets)
+        XCTAssertEqual(insets.dragging(edge:"top",translation:.nan,displayedLength:100,in:size),insets)
     }
 
-    func testM2LegacyBytesRemainBackedUpAndUnknownSchemaCannotExpire() throws {
-        let root=try directory(), source=root.appendingPathComponent("original.png")
-        try png().write(to:source)
-        let store=try TaskStore(root:root), task=try store.createCollage(now:Date(timeIntervalSince1970:100))
-        let assets=try (0..<2).map { _ in try store.importAsset(from:source,taskID:task.taskID,size:PixelSize(width:20,height:10)) }
-        let legacy=EditSnapshot(taskID:task.taskID,assets:assets)
-        let bytes=try JSONEncoder().encode(legacy), directory=try store.taskDirectory(task.taskID)
-        let editURL=directory.appendingPathComponent("edit.json")
-        try bytes.write(to:editURL)
-        let read=try store.reconcileEdit(taskID:task.taskID)
-        XCTAssertEqual(read.schemaVersion,1); XCTAssertEqual(read.orderedImports.map(\.id),assets.map(\.id))
-        XCTAssertEqual(try Data(contentsOf:editURL),bytes)
-        let saved=try store.applyEdit(taskID:task.taskID,expectedRevision:0,command:.options(spacing:8,background:nil,width:nil))
-        XCTAssertEqual(saved.schemaVersion,2)
-        XCTAssertEqual(try Data(contentsOf:directory.appendingPathComponent("edit-v1-backup.json")),bytes)
-        var raw=try XCTUnwrap(JSONSerialization.jsonObject(with:Data(contentsOf:editURL)) as? [String:Any])
-        raw["schemaVersion"]=99
-        try JSONSerialization.data(withJSONObject:raw).write(to:editURL)
-        XCTAssertThrowsError(try store.cleanup(taskID:task.taskID,explicit:false,now:Date.distantFuture))
-        XCTAssertNotNil(try store.current())
-        XCTAssertTrue(FileManager.default.fileExists(atPath:try assets[0].path.resolved(in:directory).path))
-        XCTAssertTrue(try store.cleanup(taskID:task.taskID,explicit:true))
-        XCTAssertTrue(FileManager.default.fileExists(atPath:source.path))
+    func testUnsupportedEditSchemaCannotExpire() throws {
+        let (store, edit) = try editableStore()
+        let directory = try store.taskDirectory(edit.taskID)
+        let editURL = directory.appendingPathComponent("edit.json")
+        var raw = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: editURL)) as? [String: Any])
+        XCTAssertEqual(raw["schemaVersion"] as? Int, 2)
+        for version in [1, 99] {
+            raw["schemaVersion"] = version
+            let bytes = try JSONSerialization.data(withJSONObject: raw)
+            try bytes.write(to: editURL)
+            XCTAssertThrowsError(try WorkspaceRecovery.read(store, now: .distantFuture))
+            XCTAssertEqual(try Data(contentsOf: editURL), bytes)
+            XCTAssertEqual(try store.current()?.taskID, edit.taskID)
+            for asset in edit.assets {
+                XCTAssertTrue(FileManager.default.fileExists(atPath: try asset.path.resolved(in: directory).path))
+            }
+        }
     }
-
 }

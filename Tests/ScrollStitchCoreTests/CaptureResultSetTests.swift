@@ -58,6 +58,21 @@ final class CaptureResultSetTests:XCTestCase {
         try FileManager.default.copyItem(at: output, to: directory.appendingPathComponent("assets/sample-frame.png"))
         return (library, session, store, set)
     }
+    func testFailedPhotoSaveCanRetryUsingTheVerifiedResultWithMissingFrameIndex() throws {
+        let (_, initial, store, _) = try scrollFixture()
+        var session = initial
+        try session.apply(.failed("Photos save failed"))
+
+        XCTAssertFalse(try store.hasSealedScrollInput(taskID: session.taskID))
+        XCTAssertEqual(try session.retrying(in: store)?.phase, .saving)
+
+        var uncertain = initial
+        try uncertain.apply(.uncertainSave)
+        XCTAssertThrowsError(try uncertain.retrying(in: store)) {
+            XCTAssertEqual($0 as? ScrollStitchError, .staleOperation)
+        }
+    }
+
     @MainActor func testSavedCaptureReleasesFilesAndPreservesPhotoLedger() async throws {
         let (library, initial, store, set) = try scrollFixture()
         var session = initial
@@ -187,8 +202,9 @@ final class CaptureResultSetTests:XCTestCase {
         let invalid=CaptureResultSet(taskID:set.taskID,revision:set.revision,sourceIdentity:set.sourceIdentity,recipe:set.recipe,
             selectionFingerprint:set.selectionFingerprint,status:.complete,pages:[set.pages[0],second],gaps:[])
         XCTAssertThrowsError(try invalid.validate())
-        let separated=CaptureResultSet(taskID:set.taskID,revision:set.revision,sourceIdentity:set.sourceIdentity,recipe:set.recipe,
-            selectionFingerprint:set.selectionFingerprint,status:.separated,pages:[set.pages[0],second],gaps:["未连接"])
-        XCTAssertNoThrow(try separated.validate())
+        let partial=CaptureResultSet(taskID:set.taskID,revision:set.revision,sourceIdentity:set.sourceIdentity,recipe:set.recipe,
+            selectionFingerprint:set.selectionFingerprint,status:.recoverableFailure,pages:[set.pages[0],second],gaps:["未连接"])
+        XCTAssertNoThrow(try partial.validate())
+        XCTAssertFalse(partial.readyForPhotoSave)
     }
 }

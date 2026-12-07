@@ -7,7 +7,5 @@ public enum BuildMode {
         true
 #endif
     }
-    public static var captureCreationEnabled: Bool {
-        true
-    }
+
 }

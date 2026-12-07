@@ -8,6 +8,18 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 
+# Notices published by the State Council General Office on 2025-11-04 and 2026-11-05.
+OFFICIAL_DATES = {
+    (2026, 1): (
+        [(1, 1, 3), (2, 15, 23), (4, 4, 6), (5, 1, 5), (6, 19, 21), (9, 25, 27), (10, 1, 7)],
+        [(1, 4), (2, 14), (2, 28), (5, 9), (9, 20), (10, 10)],
+    ),
+    (2027, 1): (
+        [(1, 1, 3), (2, 5, 13), (4, 3, 5), (5, 1, 5), (6, 9, 9), (9, 15, 15), (10, 1, 7)],
+        [(1, 31), (2, 14), (5, 8), (9, 26), (10, 9)],
+    ),
+}
+
 
 def check(directory, blog=None):
     directory = Path(directory)
@@ -32,16 +44,18 @@ def check(directory, blog=None):
             assert date.year == year and item["date"] not in actual
             assert item["kind"] in ("rest", "work") and item["name"]
             actual[item["date"]] = item["kind"]
-        if year == 2026 and revision == 1:
-            expected = {}
-            for month, first, last in [(1, 1, 3), (2, 15, 23), (4, 4, 6), (5, 1, 5),
-                                       (6, 19, 21), (9, 25, 27), (10, 1, 7)]:
-                expected.update({f"2026-{month:02d}-{day:02d}": "rest" for day in range(first, last + 1)})
-            expected.update({day: "work" for day in ["2026-01-04", "2026-02-14", "2026-02-28",
-                                                    "2026-05-09", "2026-09-20", "2026-10-10"]})
-            assert actual == expected, "official 2026 dates differ"
+        if (year, revision) in OFFICIAL_DATES:
+            rest, makeup = OFFICIAL_DATES[year, revision]
+            expected = {
+                dt.date(year, month, day).isoformat(): "rest"
+                for month, first, last in rest
+                for day in range(first, last + 1)
+            }
+            expected.update({dt.date(year, month, day).isoformat(): "work" for month, day in makeup})
+            assert actual == expected, f"official {year} dates differ"
         if blog:
             assert raw == (Path(blog) / "assets/holidays/cn" / entry["file"]).read_bytes(), "App/blog bytes differ"
+    assert {year for year, _ in OFFICIAL_DATES} <= years, "missing a required annual dataset"
     print(f"PASS: bundled annual data, exact official dates and SHA256 ({sorted(years)})")
 
 
