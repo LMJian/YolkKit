@@ -12,11 +12,16 @@ from check_store_materials import check
 from prepare_store_site import render
 
 class StoreMaterialsTests(unittest.TestCase):
+    def prepare_fixture(self, root):
+        shutil.copytree(ROOT/'docs/app-store',root/'docs/app-store')
+        shutil.copytree(ROOT/'Resources',root/'Resources')
+        (root/'App').mkdir()
+        shutil.copyfile(ROOT/'App/Info-Store.plist',root/'App/Info-Store.plist')
+
     def testPrivateReviewPhoneCannotEnterPublicMetadata(self):
         with tempfile.TemporaryDirectory() as directory:
             root=Path(directory)
-            shutil.copytree(ROOT/'docs/app-store',root/'docs/app-store')
-            shutil.copytree(ROOT/'Resources',root/'Resources')
+            self.prepare_fixture(root)
             path=root/'docs/app-store/metadata.zh-Hans.json'
             metadata=json.loads(path.read_text())
             metadata['reviewContact']['phone']='+8613800000000'
@@ -27,18 +32,27 @@ class StoreMaterialsTests(unittest.TestCase):
         self.assertEqual(check()['pages'],3)
         with tempfile.TemporaryDirectory() as directory:
             root=Path(directory)
-            shutil.copytree(ROOT/'docs/app-store',root/'docs/app-store')
-            shutil.copytree(ROOT/'Resources',root/'Resources')
+            self.prepare_fixture(root)
             path=root/'docs/app-store/metadata.zh-Hans.json'
             metadata=json.loads(path.read_text()); metadata['keywords']='截'*34
             path.write_text(json.dumps(metadata))
             with self.assertRaisesRegex(ValueError,'100 bytes'):check(root)
 
+    def testStoreNameMatchesAppBundle(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.prepare_fixture(root)
+            path = root / 'docs/app-store/metadata.zh-Hans.json'
+            metadata = json.loads(path.read_text())
+            metadata['displayName'] = '其他名称'
+            path.write_text(json.dumps(metadata, ensure_ascii=False))
+            with self.assertRaisesRegex(ValueError, 'Store name differs from App display name'):
+                check(root)
+
     def testPolicyRenderingEscapesUserText(self):
         with tempfile.TemporaryDirectory() as directory:
             root=Path(directory)
-            shutil.copytree(ROOT/'docs/app-store',root/'docs/app-store')
-            shutil.copytree(ROOT/'Resources',root/'Resources')
+            self.prepare_fixture(root)
             path=root/'Resources/Store/ProductInfo.json'
             policy=json.loads(path.read_text()); policy['sections'][0]['body']='<script>alert(1)</script>'
             path.write_text(json.dumps(policy))
@@ -49,8 +63,7 @@ class StoreMaterialsTests(unittest.TestCase):
     def testUnpublishedURLsCannotBeExposedInApp(self):
         with tempfile.TemporaryDirectory() as directory:
             root=Path(directory)
-            shutil.copytree(ROOT/'docs/app-store',root/'docs/app-store')
-            shutil.copytree(ROOT/'Resources',root/'Resources')
+            self.prepare_fixture(root)
             metadata_path=root/'docs/app-store/metadata.zh-Hans.json'
             metadata=json.loads(metadata_path.read_text());metadata['publicURLStatus']='not_published_or_verified'
             metadata_path.write_text(json.dumps(metadata))
@@ -63,8 +76,7 @@ class StoreMaterialsTests(unittest.TestCase):
     def testPublishedLinksMustMatchVerifiedPages(self):
         with tempfile.TemporaryDirectory() as directory:
             root=Path(directory)
-            shutil.copytree(ROOT/'docs/app-store',root/'docs/app-store')
-            shutil.copytree(ROOT/'Resources',root/'Resources')
+            self.prepare_fixture(root)
             metadata_path=root/'docs/app-store/metadata.zh-Hans.json'
             metadata=json.loads(metadata_path.read_text());metadata['publicURLStatus']='published_and_verified'
             metadata_path.write_text(json.dumps(metadata))

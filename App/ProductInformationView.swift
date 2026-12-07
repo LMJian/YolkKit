@@ -26,10 +26,10 @@ struct ProductInformationView: View {
                     LabeledContent("更新日期", value: information.effectiveDate)
                 }
             } else {
-                Section("在本机处理") { Text("卷轴在本机处理图片。保存和分享由你主动选择。") }
+                Section("在本机处理") { Text("皮蛋在本机处理图片。保存和分享由你主动选择。") }
                 Section { Text("完整隐私说明暂时无法读取，请更新应用后查看。当前作品仍保留在本机。") }
             }
-            Section { LabeledContent("卷轴版本", value: Self.versionLabel) }
+            Section { LabeledContent("皮蛋版本", value: Self.versionLabel) }
         }.navigationTitle("隐私与数据").navigationBarTitleDisplayMode(.inline)
     }
 }
@@ -40,8 +40,8 @@ struct AppHelpView: View {
     var body: some View {
         NavigationStack {
             List {
-                Section("关于卷轴") {
-                    Text("卷轴提供滚动截图、多图拼接和调休闹钟，图片在 iPhone 上处理。")
+                Section("关于皮蛋") {
+                    Text("皮蛋提供滚动截图、多图拼接和调休闹钟，图片在 iPhone 上处理。")
                     LabeledContent("版本", value: ProductInformationView.versionLabel)
                 }
                 if let information = ProductInformationView.information,

@@ -39,7 +39,7 @@ import ImageIO
         pickerBackground = UIApplication.shared.beginBackgroundTask(withName: "ScrollScreenConsent") { [weak self] in
             Task { @MainActor in
                 guard let self, self.generation == token, self.choosing else { return }
-                await self.cancel(message: "共享尚未开始，请再点一次卷轴。")
+                await self.cancel(message: "共享尚未开始，请再点一次皮蛋。")
             }
         }
         picker.present(using: .display)

@@ -25,7 +25,7 @@
 	<key>ScrollStitchEdition</key>
 	<string>$(SCROLLSTITCH_EDITION)</string>
 	<key>CFBundleDisplayName</key>
-	<string>卷轴</string>
+	<string>皮蛋</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>LSRequiresIPhoneOS</key>

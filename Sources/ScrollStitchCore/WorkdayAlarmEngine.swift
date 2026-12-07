@@ -67,10 +67,17 @@ public final class WorkdayAlarmEngine {
     public func markCompleted(_ id: UUID) throws {
         var next = state
         // Only our persisted events can be consumed by an intent.
-        if next.owned.contains(where: { $0.id == id }) {
-            next.completed.insert(id)
-            try WorkdayPersistence.write(next, to: file); state = next
+        guard let occurrence = next.owned.first(where: { $0.id == id }) else { return }
+        next.completed.insert(id)
+        if let index = next.rules.firstIndex(where: { matchesOneTime(occurrence, rule: $0) }) {
+            next.rules[index].enabled = false
         }
+        try WorkdayPersistence.write(next, to: file); state = next
+    }
+
+    private func matchesOneTime(_ occurrence: WorkdayAlarmOccurrence?, rule: WorkdayAlarmRule) -> Bool {
+        guard let occurrence else { return false }
+        return occurrence.ruleID == rule.id && occurrence.date == rule.oneTimeFireDate
     }
 
     @discardableResult
@@ -80,7 +87,7 @@ public final class WorkdayAlarmEngine {
         isBusy = true
         defer { isBusy = false }
         report = nil
-        let rules = rules ?? state.rules
+        var rules = rules ?? state.rules
         let plan = try WorkdayPlanner.plan(rules: rules, datasets: datasets, now: now)
         var issues = [String](), actual = [WorkdaySystemAlarm]()
         var initialRead = Result { try system.alarms() }
@@ -89,10 +96,17 @@ public final class WorkdayAlarmEngine {
             plan.occurrences.contains { !state.completed.contains($0.id) }
         if case .failure = initialRead, needsAuthorization {
             needsAuthorization = false
+            let completedBeforeRequest = state.completed
             do {
                 authorization = try await system.requestAuthorization()
                 if authorization == .authorized { initialRead = Result { try system.alarms() } }
             } catch { issues.append(error.localizedDescription) }
+            // The stop intent can save a completion while the permission prompt is open.
+            let newlyCompleted = state.completed.subtracting(completedBeforeRequest)
+            let stopped = state.owned.filter { newlyCompleted.contains($0.id) }
+            for index in rules.indices where stopped.contains(where: { matchesOneTime($0, rule: rules[index]) }) {
+                rules[index].enabled = false
+            }
         }
         let initialReadSucceeded: Bool
         switch initialRead {
@@ -104,7 +118,8 @@ public final class WorkdayAlarmEngine {
             initialReadSucceeded = false
         }
 
-        let desired = plan.occurrences.filter { !state.completed.contains($0.id) }
+        let enabledRules = Dictionary(uniqueKeysWithValues: rules.filter(\.enabled).map { ($0.id, $0) })
+        let desired = plan.occurrences.filter { enabledRules[$0.ruleID] != nil && !state.completed.contains($0.id) }
         let desiredIDs = Set(desired.map(\.id))
         let oldOwned = Dictionary(uniqueKeysWithValues: state.owned.map { ($0.id, $0) })
 
@@ -121,15 +136,17 @@ public final class WorkdayAlarmEngine {
         next.owned = Array(journal.values)
         try WorkdayPersistence.write(next, to: file); state = next
 
-        let enabledRules = Set(rules.filter(\.enabled).map(\.id))
-        let retainedRinging = Set(actual.filter {
-            $0.ringing && oldOwned[$0.id].map { enabledRules.contains($0.ruleID) } == true
-                && !state.completed.contains($0.id)
+        let retained = Set(actual.filter {
+            guard !state.completed.contains($0.id), let occurrence = oldOwned[$0.id],
+                  let rule = enabledRules[occurrence.ruleID] else { return false }
+            // AlarmKit removes a one-shot alarm after it alerts and stops. A
+            // still-present due alarm may be just about to start alerting.
+            return $0.ringing || (occurrence.date <= now && matchesOneTime(occurrence, rule: rule))
         }.map(\.id))
         let ownedIDs = Set(journal.keys)
         var cancelled = Set<UUID>(), cancelFailed = false
         for alarm in actual where ownedIDs.contains(alarm.id) && !desiredIDs.contains(alarm.id)
-            && !retainedRinging.contains(alarm.id) {
+            && !retained.contains(alarm.id) {
             do { try system.cancel(alarm.id); cancelled.insert(alarm.id) }
             catch {
                 cancelFailed = true
@@ -167,6 +184,15 @@ public final class WorkdayAlarmEngine {
         if finalReadSucceeded {
             // Preserve failed/uncertain writes, but prune entries verified absent.
             var clean = state
+            for index in clean.rules.indices {
+                let rule = clean.rules[index]
+                guard rule.enabled, let fire = rule.oneTimeFireDate else { continue }
+                if authorization == .authorized && fire <= now && !actual.contains(where: {
+                    matchesOneTime(journal[$0.id], rule: rule)
+                }) {
+                    clean.rules[index].enabled = false
+                }
+            }
             clean.owned = journal.values.filter { desiredIDs.contains($0.id) || confirmedIDs.contains($0.id) }
             clean.completed = clean.completed.intersection(Set(clean.owned.map(\.id)))
             do { try WorkdayPersistence.write(clean, to: file); state = clean }
@@ -174,7 +200,7 @@ public final class WorkdayAlarmEngine {
         }
         let confirmed = authorization == .authorized
             ? desired.filter { confirmedIDs.contains($0.id) && !state.completed.contains($0.id) } : []
-        let obsolete = confirmedIDs.intersection(ownedIDs).subtracting(desiredIDs).subtracting(retainedRinging).count
+        let obsolete = confirmedIDs.intersection(ownedIDs).subtracting(desiredIDs).subtracting(retained).count
         let value = Report(confirmed: confirmed, missingYears: plan.missingYears, issues: issues,
                            unconfirmedCount: desired.count - confirmed.count, obsoleteCount: obsolete, checkedAt: now)
         report = value

@@ -14,7 +14,7 @@ struct ScrollActivityAttributes: ActivityAttributes {
 }
 
 struct ToggleScrollIntent: LiveActivityIntent {
-    static let title: LocalizedStringResource = "卷轴"
+    static let title: LocalizedStringResource = "皮蛋"
     static let description = IntentDescription("开始滚动截图。在灵动岛点完成后自动保存。")
     static var supportedModes: IntentModes { .background }
     static var allowedExecutionTargets: IntentExecutionTargets { .main }
@@ -28,8 +28,8 @@ struct ToggleScrollIntent: LiveActivityIntent {
     }
 }
 struct NextScrollPageIntent: LiveActivityIntent {
-    static let title: LocalizedStringResource = "卷轴 · 接下一页"
-    static let description = IntentDescription("暂停换页；再次点击继续录制，无需返回卷轴。")
+    static let title: LocalizedStringResource = "皮蛋 · 接下一页"
+    static let description = IntentDescription("暂停换页；再次点击继续录制，无需返回皮蛋。")
     static var supportedModes: IntentModes { .background }
     static var allowedExecutionTargets: IntentExecutionTargets { .main }
     func perform() async throws -> some IntentResult {

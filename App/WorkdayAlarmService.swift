@@ -6,7 +6,7 @@ import AppIntents
 struct WorkdayAlarmMetadata: AlarmMetadata {}
 
 struct StopWorkdayAlarm: LiveActivityIntent {
-    static let title: LocalizedStringResource = "关闭卷轴闹钟"
+    static let title: LocalizedStringResource = "关闭皮蛋闹钟"
     static let openAppWhenRun = false
     @Parameter(title: "闹钟标识") var occurrenceID: String
     init() {}
@@ -144,10 +144,12 @@ final class WorkdayAlarmService: ObservableObject {
         // A completed update requests another reconciliation of the latest rules.
         guard !busy else { return false }
         var next = rules
-        if let index = next.firstIndex(where: { $0.id == rule.id }) { next[index] = rule }
-        else { next.append(rule) }
+        let now = Date()
+        let index = next.firstIndex { $0.id == rule.id }
+        let prepared = rule.preparedForSave(previous: index.map { next[$0] }, now: now)
+        if let index { next[index] = prepared } else { next.append(prepared) }
         do {
-            _ = try WorkdayPlanner.plan(rules: next, datasets: datasets, now: Date())
+            _ = try WorkdayPlanner.plan(rules: next, datasets: datasets, now: now)
         } catch { self.error = error.localizedDescription; return false }
         // Settings may be saved even if permission or the system schedule failed;
         // the home screen then exposes that issue and confirmed coverage.

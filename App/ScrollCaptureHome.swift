@@ -7,17 +7,13 @@ struct ScrollCaptureHome:View {
     @ObservedObject private var capture=ScrollCaptureCoordinator.shared
     @AppStorage("scroll.onboarding.completed") private var introduced=false
     @State private var guide=false
-    @ScaledMetric(relativeTo: .largeTitle) private var titleSize: CGFloat = 36
     @Environment(\.scenePhase) private var scenePhase
     var body:some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment:.leading,spacing:24) {
-                    VStack(alignment:.leading,spacing:10) {
-                        Text("滚过的内容\n一张留下").font(.system(size:titleSize,weight:.bold))
-                        Text("控制中心开始，灵动岛完成。\n卷轴自动整理并保存到照片。")
-                            .foregroundStyle(.secondary)
-                    }.padding(.vertical,12)
+                    Text("控制中心开始，灵动岛完成。\n皮蛋自动整理并保存到照片。")
+                        .foregroundStyle(.secondary)
                     if capture.active {
                         VStack(alignment:.leading,spacing:16) {
                             Label(capture.message,systemImage:"record.circle").font(.headline)
@@ -42,9 +38,9 @@ struct ScrollCaptureHome:View {
                         if !capture.active {
                             Button("查看控制中心用法", systemImage: "slider.horizontal.3") { guide=true }
                                 .buttonStyle(.borderedProminent).frame(maxWidth: .infinity, minHeight: 44)
-                            Text("先打开目标 App，停在内容起点，再从控制中心点「卷轴」。")
+                            Text("先打开目标 App，停在内容起点，再从控制中心点「皮蛋」。")
                                 .font(.footnote).foregroundStyle(.secondary)
-                            Button("从卷轴打开共享面板", systemImage: "record.circle") { Task { await capture.toggle() } }
+                            Button("从皮蛋打开共享面板", systemImage: "record.circle") { Task { await capture.toggle() } }
                                 .buttonStyle(.bordered).frame(minHeight: 44)
                             Text("从这里开启共享后，请返回要截取的 App 再滚动。")
                                 .font(.footnote).foregroundStyle(.secondary)
@@ -69,7 +65,7 @@ struct ScrollCaptureHome:View {
                         .frame(maxWidth:.infinity).padding(.bottom,16)
                 }.padding(24)
             }.background(Color(uiColor:.systemGroupedBackground))
-                .navigationTitle("卷轴").navigationBarTitleDisplayMode(.inline)
+                .navigationTitle("滚动截图").navigationBarTitleDisplayMode(.large)
                 .appHelp()
                 .sheet(isPresented:$guide, onDismiss: { introduced = true }) {
                     ScrollOnboarding { guide = false }
@@ -87,7 +83,7 @@ struct ScrollCaptureHome:View {
             case .permissionRequired:
                 CapturePhotoRecovery { Task { await capture.retry(work) } }
             case .saveUncertain:
-                Text("保存结果待确认，请先查看「照片」。卷轴会保留素材，避免重复写入。")
+                Text("保存结果待确认，请先查看「照片」。皮蛋会保留素材，避免重复写入。")
             default:
                 Text(work.message ?? "处理未完成，原始素材已保留。")
                 Button("重试自动处理") { Task { await capture.retry(work) } }
@@ -139,11 +135,11 @@ struct ScrollOnboarding:View {
     @State private var photoAuthorization: PhotoAuthorization?
     @State private var notificationAuthorization: UNAuthorizationStatus?
     @State private var requestingPermission = false
-    private let titles=["把卷轴放进控制中心","轻点卷轴，确认开始","滚动内容，轻点完成"]
+    private let titles=["把皮蛋放进控制中心","轻点皮蛋，确认开始","滚动内容，轻点完成"]
     private let details=[
         "以后无论正在看聊天、购物内容还是网页，都能从控制中心开始。",
         "在当前页面确认 Apple 的整个屏幕共享，然后继续滚动。",
-        "无需等待固定倒计时。完成后，卷轴自动整理并保存到照片。"
+        "无需等待固定倒计时。完成后，皮蛋自动整理并保存到照片。"
     ]
     var body:some View {
         NavigationStack {
@@ -159,16 +155,16 @@ struct ScrollOnboarding:View {
                             if page==0 {
                                 GuideStep(number:1,title:"打开控制中心",detail:"从屏幕右上角向下轻扫。使用 iPhone SE 时，从屏幕底部向上轻扫。")
                                 GuideStep(number:2,title:"添加控制",detail:"长按空白处或轻点左上角“＋”，再点“添加控制”。")
-                                GuideStep(number:3,title:"搜索卷轴",detail:"添加“卷轴”，也可以同时添加“卷轴 · 接下一页”。")
+                                GuideStep(number:3,title:"搜索皮蛋",detail:"添加“皮蛋”，也可以同时添加“皮蛋 · 接下一页”。")
                             } else if page==1 {
                                 GuideStep(number:1,title:"停在起点",detail:"先打开要截取的内容，停在想保留的起点。")
-                                GuideStep(number:2,title:"轻点控制中心的卷轴",detail:"控制中心收起后，当前 App 保持不变。")
+                                GuideStep(number:2,title:"轻点控制中心的皮蛋",detail:"控制中心收起后，当前 App 保持不变。")
                                 GuideStep(number:3,title:"确认共享整个屏幕",detail:"在 Apple 面板中轻点“共享整个屏幕”（Share Entire Screen）。")
                                 GuideStep(number:4,title:"收起系统面板",detail:"共享开始后，轻点面板外的空白处收起提示，再沿设置的方向缓慢滚动；等待时停在原处。")
                             } else {
-                                GuideStep(number:1,title:"同一方向轴，可往返滚动",detail:"纵向可上下往返，横向可左右往返。卷轴按内容顺序去重。")
+                                GuideStep(number:1,title:"同一方向轴，可往返滚动",detail:"纵向可上下往返，横向可左右往返。皮蛋按内容顺序去重。")
                                 GuideStep(number:2,title:"接下一页",detail:"长按灵动岛，点“接下一页”暂停；切换页面后点“继续”。独立的控制中心控件也能直接暂停或继续。")
-                                GuideStep(number:3,title:"到终点，点完成",detail:"点击或展开灵动岛中的卷轴实时活动，点“完成”。卷轴会自动整理并保存到系统「照片」。")
+                                GuideStep(number:3,title:"到终点，点完成",detail:"点击或展开灵动岛中的皮蛋实时活动，点“完成”。皮蛋会自动整理并保存到系统「照片」。")
                                 GuideStep(number:4,title:"自动保存到照片",detail:"完成后打开系统「照片」查看长图。在其他 App 中接收完成提醒需要允许通知。")
                                 permissions
                             }
@@ -186,7 +182,7 @@ struct ScrollOnboarding:View {
                     }.font(.title3.bold()).frame(maxWidth:.infinity,minHeight:64)
                         .foregroundStyle(Color(uiColor:.systemBackground)).background(Color.primary,in:RoundedRectangle(cornerRadius:22))
                 }.padding(24).background(.bar)
-            }.background(Color(uiColor:.systemGroupedBackground)).navigationTitle("卷轴").navigationBarTitleDisplayMode(.inline)
+            }.background(Color(uiColor:.systemGroupedBackground)).navigationTitle("皮蛋").navigationBarTitleDisplayMode(.inline)
                 .toolbar {ToolbarItem(placement:.topBarTrailing) {Button("关闭",action:finish)}}
         }
         .task(id: scenePhase) {
@@ -241,7 +237,7 @@ struct ScrollOnboarding:View {
         if page==0 {
             VStack(spacing:24) {
                 HStack {Image(systemName:"airplane");Spacer();Image(systemName:"wifi");Spacer();Image(systemName:"sun.max.fill")}.font(.title)
-                Label("卷轴",systemImage:"viewfinder").font(.title.bold())
+                Label("皮蛋",systemImage:"viewfinder").font(.title.bold())
                 Label("添加控制",systemImage:"plus").font(.headline)
             }
         } else if page==1 {

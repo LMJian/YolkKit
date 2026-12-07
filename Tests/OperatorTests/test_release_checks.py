@@ -73,7 +73,7 @@ class ReleaseChecksTests(unittest.TestCase):
             shutil.copyfile(ROOT / name, target)
 
     def testFullStorePackageRejectsMissingFeaturesAndWrongEdition(self):
-        info = {'ScrollStitchEdition':'appStore', 'CFBundleDisplayName':'卷轴',
+        info = {'ScrollStitchEdition':'appStore', 'CFBundleDisplayName':'皮蛋',
                 'CFBundleShortVersionString':'1.0.0', 'CFBundleVersion':'1',
                 'NSScreenCaptureUsageDescription':'record', 'NSAlarmKitUsageDescription':'alarm',
                 'UIBackgroundModes':['screen-capture','processing','fetch'],
@@ -91,6 +91,8 @@ class ReleaseChecksTests(unittest.TestCase):
                     release.store_bundle_check(root, changed)
             with self.assertRaisesRegex(ValueError, 'not an App Store candidate'):
                 release.store_bundle_check(root, {**info, 'ScrollStitchEdition':'developer'})
+            with self.assertRaisesRegex(ValueError, 'unexpected App name'):
+                release.store_bundle_check(root, {**info, 'CFBundleDisplayName':'卷轴'})
             extension = root / 'PlugIns/Hidden.appex'
             extension.mkdir(parents=True)
             with self.assertRaisesRegex(ValueError, 'exactly one control extension'):

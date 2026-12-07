@@ -25,7 +25,7 @@ struct WorkdayAlarmHome: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var editing: WorkdayAlarmRule?
     @State private var deleting: WorkdayAlarmRule?
-    @State private var savedRuleID: WorkdayAlarmRule.ID?
+    @State private var savedRule: (id: WorkdayAlarmRule.ID, enabled: Bool)?
     var body: some View {
         NavigationStack {
             ScrollView {
@@ -36,7 +36,8 @@ struct WorkdayAlarmHome: View {
                         ProgressView("正在读取调休闹钟…")
                             .frame(maxWidth: .infinity, alignment: .leading).padding(24)
                     }
-                    if let savedRuleID, let rule = model.rules.first(where: { $0.id == savedRuleID }) {
+                    if let savedRule, let rule = model.rules.first(where: { $0.id == savedRule.id }),
+                       rule.enabled == savedRule.enabled {
                         let confirmed = model.report?.confirmed.contains(where: { $0.ruleID == rule.id }) == true
                         Label(rule.enabled ? (confirmed ? "规则已保存，系统已确认排程。" : "规则已保存，系统尚未确认排程。") : "已保存关闭后的规则。",
                               systemImage: confirmed || !rule.enabled ? "checkmark.circle" : "clock.badge.exclamationmark")
@@ -93,8 +94,8 @@ struct WorkdayAlarmHome: View {
                         Label("北京时间 · 离线可用", systemImage: "globe.asia.australia")
                             .font(.subheadline.weight(.medium))
                         Text("响铃由系统闹钟执行。静音与专注模式下可提醒；所有时间固定为北京时间，出国旅行时也不会改为当地时间。")
-                        Text("请勿隐藏卷轴或为它单独设置 Face ID／密码锁；Apple 提示此类 App 的闹钟可能无法响铃。")
-                        Text("最多预排未来 90 天内最近的 64 次；打开卷轴或关闭闹钟时补齐。若长期不使用，请在已排程日期结束前打开检查。后台刷新不保证执行。")
+                        Text("请勿隐藏皮蛋或为它单独设置 Face ID／密码锁；Apple 提示此类 App 的闹钟可能无法响铃。")
+                        Text("最多预排未来 90 天内最近的 64 次；打开皮蛋或关闭闹钟时补齐。若长期不使用，请在已排程日期结束前打开检查。后台刷新不保证执行。")
                     }.font(.caption).foregroundStyle(.secondary).padding(.horizontal, 2)
                 }.padding(20)
             }
@@ -109,7 +110,7 @@ struct WorkdayAlarmHome: View {
                 }
             }
             .sheet(item: $editing) { rule in
-                WorkdayAlarmEditor(model: model, rule: rule) { savedRuleID = $0 }
+                WorkdayAlarmEditor(model: model, rule: rule) { savedRule = ($0.id, $0.enabled) }
             }
             .confirmationDialog("删除这个闹钟？", isPresented: Binding(
                 get: { deleting != nil }, set: { if !$0 { deleting = nil } }), titleVisibility: .visible) {
@@ -156,7 +157,7 @@ struct WorkdayAlarmHome: View {
             } else {
                 Text(model.rules.contains(where: \.enabled) ? "等待安排" : "留一个好早晨")
                     .font(.largeTitle.weight(.semibold))
-                Text(model.rules.contains(where: \.enabled) ? "还没有确认成功的系统闹钟，请查看下方提示。" : "按工作日设一次，把调休交给卷轴。")
+                Text(model.rules.contains(where: \.enabled) ? "还没有确认成功的系统闹钟，请查看下方提示。" : "按工作日设一次，把调休交给皮蛋。")
                     .font(.subheadline).foregroundStyle(.secondary)
             }
             if let report = model.report, let last = report.confirmed.last {
@@ -186,7 +187,7 @@ struct WorkdayAlarmHome: View {
                         Text("\(rule.label.isEmpty ? "起床" : rule.label) · \(rule.mode.title)").font(.subheadline)
                             .foregroundStyle(.secondary)
                     }.foregroundStyle(rule.enabled ? .primary : .secondary)
-                }.buttonStyle(.plain).accessibilityLabel("编辑 \(rule.timeText) \(rule.label)")
+                }.buttonStyle(.plain).accessibilityLabel("编辑 \(rule.timeText) \(rule.label.isEmpty ? "起床" : rule.label)，\(rule.mode.title)")
                 if dynamicTypeSize.isAccessibilitySize {
                     alarmToggle(rule)
                 } else {
@@ -197,13 +198,18 @@ struct WorkdayAlarmHome: View {
             if rule.enabled {
                 if let first = confirmed.first {
                     Text("\(AlarmText.day(first.date)) · \(first.reason)").font(.caption).foregroundStyle(.secondary)
+                } else if let fire = rule.oneTimeFireDate, fire > Date() {
+                    Label("\(AlarmText.day(fire)) · 待系统确认", systemImage: "clock.badge.exclamationmark")
+                        .font(.caption).foregroundStyle(.orange)
                 } else {
                     Label("尚无已确认排程", systemImage: "clock.badge.exclamationmark")
                         .font(.caption).foregroundStyle(.orange)
                 }
             }
             HStack {
-                NavigationLink("未来安排") { WorkdayAlarmPreview(model: model, ruleID: rule.id) }
+                if rule.mode != .once {
+                    NavigationLink("未来安排") { WorkdayAlarmPreview(model: model, ruleID: rule.id) }
+                }
                 Spacer()
                 Button("删除", role: .destructive) { deleting = rule }
                     .disabled(model.busy)
@@ -231,9 +237,12 @@ private struct WorkdayAlarmEditor: View {
     @ObservedObject var model: WorkdayAlarmService
     @Environment(\.dismiss) private var dismiss
     @State var rule: WorkdayAlarmRule
-    let onSaved: (WorkdayAlarmRule.ID) -> Void
+    let onSaved: (WorkdayAlarmRule) -> Void
     @State private var saving = false
     private var needsWeekday: Bool { rule.mode == .weekly && rule.weekdays.isEmpty }
+    private var savedOneTimeRule: WorkdayAlarmRule? {
+        model.rules.first { $0.id == rule.id && $0.mode == .once }
+    }
     private var time: Binding<Date> {
         Binding(get: { WorkdayClock.parse("2026-01-01", hour: rule.hour, minute: rule.minute)! }, set: {
             let parts = WorkdayClock.calendar.dateComponents([.hour, .minute], from: $0)
@@ -276,13 +285,28 @@ private struct WorkdayAlarmEditor: View {
                         .onChange(of: rule.label) { _, value in if value.count > 30 { rule.label = String(value.prefix(30)) } }
                     Toggle("启用闹钟", isOn: $rule.enabled)
                 }
-                Section {
-                    ForEach(0..<7, id: \.self) { offset in
-                        let date = WorkdayClock.day(offset, after: Date())
-                        AlarmDayRow(date: date, decision: WorkdayPlanner.decision(day: date, rule: rule, datasets: model.datasets))
+                if rule.mode == .once {
+                    Section("响铃日期 · 北京时间") {
+                        TimelineView(.everyMinute) { context in
+                            let previous = model.rules.first { $0.id == rule.id }
+                            let prepared = rule.preparedForSave(previous: previous, now: context.date)
+                            if prepared.enabled, let fire = prepared.oneTimeFireDate, fire > context.date {
+                                AlarmDayRow(date: fire, decision: WorkdayPlanner.decision(day: fire, rule: prepared, datasets: model.datasets))
+                            } else {
+                                Text("重新启用后，会在所选时间的下一次到来时响铃。")
+                                    .font(.subheadline).foregroundStyle(.secondary)
+                            }
+                        }
                     }
-                } header: { Text("接下来 7 天 · 规则预览") } footer: {
-                    Text("这是规则预览，实际排程以首页确认为准。保存后可在「未来安排」中调整单日例外。")
+                } else {
+                    Section {
+                        ForEach(0..<7, id: \.self) { offset in
+                            let date = WorkdayClock.day(offset, after: Date())
+                            AlarmDayRow(date: date, decision: WorkdayPlanner.decision(day: date, rule: rule, datasets: model.datasets))
+                        }
+                    } header: { Text("接下来 7 天 · 规则预览") } footer: {
+                        Text("这是规则预览，实际排程以首页确认为准。保存后可在「未来安排」中调整单日例外。")
+                    }
                 }
                 if let error = model.error { Section { Text(error).foregroundStyle(.orange).font(.subheadline) } }
             }
@@ -301,13 +325,22 @@ private struct WorkdayAlarmEditor: View {
                             Task {
                                 let saved = await model.save(submittedRule)
                                 saving = false
-                                if saved { onSaved(submittedRule.id); dismiss() }
+                                if saved { onSaved(submittedRule); dismiss() }
                             }
                         }.disabled(model.busy || needsWeekday)
                         .accessibilityIdentifier("alarm.editor.save")
                     }
                 }
-            }.interactiveDismissDisabled(saving).tint(.orange)
+            }
+            .onChange(of: savedOneTimeRule?.enabled) { wasEnabled, isEnabled in
+                // An alarm can finish while its editor is still open. Saving a
+                // label change should only save the label in that case.
+                if wasEnabled == true, isEnabled == false, let savedOneTimeRule,
+                   rule.mode == .once, rule.hour == savedOneTimeRule.hour, rule.minute == savedOneTimeRule.minute {
+                    rule.enabled = false
+                }
+            }
+            .interactiveDismissDisabled(saving).tint(.orange)
         }
     }
 }

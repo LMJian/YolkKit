@@ -17,7 +17,7 @@ struct CollageWorkspaceView:View {
     @State private var zoomCommand=0
     var body:some View {
         NavigationStack(path:$path) {
-            home.navigationTitle("多图拼接").navigationBarTitleDisplayMode(.inline)
+            home.navigationTitle("多图拼接").navigationBarTitleDisplayMode(.large)
                 .appHelp()
                 .navigationDestination(for:CollagePage.self) {page in
                     switch page {case .editor:editor.appHelp();case .result:resultPage.appHelp()}
@@ -66,7 +66,6 @@ struct CollageWorkspaceView:View {
     private var home:some View {
         ScrollView {
             VStack(alignment:.leading,spacing:24) {
-                Text("把图片拼在一起").font(.largeTitle.bold())
                 Text("选择 2–20 张图片，调整顺序、裁剪和间距。").foregroundStyle(.secondary)
                 if model.snapshot.manifest != nil {
                     VStack(alignment:.leading,spacing:16) {
@@ -87,7 +86,7 @@ struct CollageWorkspaceView:View {
                 VStack(alignment: .leading, spacing: 12) {
                     Text("使用方法").font(.headline)
                     Text("选择图片后调整顺序、裁剪、间距和背景，再生成并保存拼图。")
-                    Text("卷轴在本机保留一个当前草稿。手动清除素材前会再次确认。")
+                    Text("皮蛋在本机保留一个当前草稿。手动清除素材前会再次确认。")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
                 .padding(20).frame(maxWidth: .infinity, alignment: .leading)
@@ -200,7 +199,7 @@ struct CollageWorkspaceView:View {
                     if model.photoState == .denied { Button("去设置") { if let url=URL(string:UIApplication.openSettingsURLString) { UIApplication.shared.open(url) } }.font(.footnote) }
                 }
             } else if model.photoState == .unknown {
-                Text("上次保存结果待确认，请先查看相册。卷轴不会自动重复保存。").font(.footnote).foregroundStyle(.secondary)
+                Text("上次保存结果待确认，请先查看相册。皮蛋不会自动重复保存。").font(.footnote).foregroundStyle(.secondary)
             } else if model.photoState == .failed { Text("没有完成保存，图片仍在这里，可以重试或分享。").font(.footnote).foregroundStyle(.secondary) }
             if dynamicTypeSize.isAccessibilitySize {
                 VStack(spacing: 8) { saveButton; shareButton }

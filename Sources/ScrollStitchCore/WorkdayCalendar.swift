@@ -10,7 +10,7 @@ public enum WorkdayError: Error, LocalizedError, Equatable, Sendable {
         switch self {
         case .invalidData(let reason): return "年度数据无效：\(reason)"
         case .network(let reason): return "暂时无法更新：\(reason)"
-        case .permissionDenied: return "请允许卷轴使用闹钟，才能按时响铃。"
+        case .permissionDenied: return "请允许皮蛋使用闹钟，才能按时响铃。"
         case .scheduling(let reason): return reason
         }
     }
@@ -146,9 +146,9 @@ public struct HolidayIndex: Codable, Sendable {
 
 public struct WorkdayAlarmRule: Codable, Equatable, Identifiable, Sendable {
     public enum Mode: String, Codable, CaseIterable, Sendable {
-        case workdays, everyday, weekly
+        case once, workdays, everyday, weekly
         public var title: String {
-            switch self { case .workdays: "法定工作日"; case .everyday: "每天"; case .weekly: "自选星期" }
+            switch self { case .once: "不重复"; case .workdays: "法定工作日"; case .everyday: "每天"; case .weekly: "自选星期" }
         }
     }
     public var id: UUID
@@ -160,19 +160,43 @@ public struct WorkdayAlarmRule: Codable, Equatable, Identifiable, Sendable {
     /// Calendar weekday: Sunday=1, Monday=2.
     public var weekdays: Set<Int>
     public var exceptions: [String: Bool]
+    /// The Beijing calendar date assigned when a one-time rule is armed.
+    public var onceOn: String?
     public init(id: UUID = UUID(), hour: Int = 7, minute: Int = 30, label: String = "起床",
                 enabled: Bool = true, mode: Mode = .workdays, weekdays: Set<Int> = [2,3,4,5,6],
-                exceptions: [String: Bool] = [:]) {
+                exceptions: [String: Bool] = [:], onceOn: String? = nil) {
         self.id = id; self.hour = hour; self.minute = minute; self.label = label
-        self.enabled = enabled; self.mode = mode; self.weekdays = weekdays; self.exceptions = exceptions
+        self.enabled = enabled; self.mode = mode; self.weekdays = weekdays; self.exceptions = exceptions; self.onceOn = onceOn
     }
     public var timeText: String { String(format: "%02d:%02d", hour, minute) }
+    public var oneTimeFireDate: Date? {
+        guard mode == .once, let onceOn else { return nil }
+        return WorkdayClock.parse(onceOn, hour: hour, minute: minute)
+    }
+
+    public func preparedForSave(previous: Self?, now: Date) -> Self {
+        var rule = self
+        rule.onceOn = nil
+        guard mode == .once else { return rule }
+        let sameTime = previous?.mode == .once && previous?.hour == hour && previous?.minute == minute
+        if sameTime, !enabled || previous?.enabled == true {
+            rule.onceOn = previous?.onceOn
+        } else if enabled, let today = WorkdayClock.parse(WorkdayClock.key(now), hour: hour, minute: minute) {
+            rule.onceOn = WorkdayClock.key(today > now ? today : WorkdayClock.day(1, after: now))
+        }
+        return rule
+    }
+
     public func validate() throws {
         guard (0...23).contains(hour), (0...59).contains(minute),
               label.count <= 30, weekdays.allSatisfy({ (1...7).contains($0) }),
               mode != .weekly || !weekdays.isEmpty, exceptions.count <= 366,
               exceptions.keys.allSatisfy({ WorkdayClock.parse($0) != nil }) else {
             throw WorkdayError.scheduling("请检查时间、名称、重复星期和单日安排。")
+        }
+        let validDate = mode == .once ? ((!enabled && onceOn == nil) || oneTimeFireDate != nil) : onceOn == nil
+        guard validDate else {
+            throw WorkdayError.scheduling("请检查单次闹钟的响铃日期。")
         }
     }
 }
@@ -210,6 +234,10 @@ public enum WorkdayPlanner {
     }
     public static func decision(day: Date, rule: WorkdayAlarmRule, datasets: [Int: HolidayDataset]) -> WorkdayDecision {
         let key = WorkdayClock.key(day)
+        if rule.mode == .once {
+            let selected = rule.onceOn == key
+            return .init(kind: selected ? .selected : .skipped, reason: selected ? "仅此一次" : "不是单次响铃日期", shouldRing: selected)
+        }
         if let forced = rule.exceptions[key] {
             return .init(kind: forced ? .customOn : .customOff, reason: forced ? "已设为响铃" : "已设为休息", shouldRing: forced)
         }
@@ -240,7 +268,8 @@ public enum WorkdayPlanner {
         for rule in rules {
             try rule.validate()
             guard ids.insert(rule.id).inserted else { throw WorkdayError.scheduling("闹钟标识重复。") }
-            if rule.enabled && !times.insert(rule.timeText).inserted {
+            let upcoming = rule.mode != .once || rule.oneTimeFireDate.map { $0 > now } == true
+            if rule.enabled && upcoming && !times.insert(rule.timeText).inserted {
                 throw WorkdayError.scheduling("同一时间已有启用的闹钟，请调整时间。")
             }
         }

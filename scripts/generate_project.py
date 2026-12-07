@@ -44,7 +44,7 @@ base_info = {
     'ScrollStitchSourceDigest': '$(SCROLLSTITCH_SOURCE_DIGEST)',
     'ScrollStitchEdition': '$(SCROLLSTITCH_EDITION)',
 }
-app_info = dict(base_info, CFBundleDisplayName='卷轴', CFBundlePackageType='APPL',
+app_info = dict(base_info, CFBundleDisplayName='皮蛋', CFBundlePackageType='APPL',
     LSRequiresIPhoneOS=True, NSPhotoLibraryAddUsageDescription='用于将你生成的长图或拼图保存到相册', UILaunchScreen={}, UISupportedInterfaceOrientations=['UIInterfaceOrientationPortrait'])
 full_app_info = dict(app_info, NSScreenCaptureUsageDescription='用于录制你选择共享的屏幕，在本机生成滚动长截图',
     NSAlarmKitUsageDescription='用于按你的工作日和调休安排设置起床闹钟，静音和专注模式下也能提醒',
@@ -53,7 +53,7 @@ full_app_info = dict(app_info, NSScreenCaptureUsageDescription='用于录制你�
 plist('App/Info.plist', full_app_info)
 plist('App/Info-Store.plist', dict(full_app_info, ITSAppUsesNonExemptEncryption=False))
 plist('App/ScrollStitch.entitlements', {'com.apple.security.application-groups': ['$(SCROLLSTITCH_APP_GROUP)']})
-plist('Controls/Info.plist', dict(base_info, CFBundleDisplayName='卷轴控制', CFBundlePackageType='XPC!',
+plist('Controls/Info.plist', dict(base_info, CFBundleDisplayName='皮蛋控制', CFBundlePackageType='XPC!',
     NSExtension={'NSExtensionPointIdentifier':'com.apple.widgetkit-extension'}))
 plist('Controls/ScrollStitch.entitlements', {'com.apple.security.application-groups':['$(SCROLLSTITCH_APP_GROUP)']})
 

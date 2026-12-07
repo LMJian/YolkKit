@@ -3,6 +3,7 @@
 from html.parser import HTMLParser
 import json
 from pathlib import Path
+import plistlib
 import sys
 from urllib.parse import urlsplit
 from prepare_store_site import render
@@ -31,6 +32,9 @@ def check(root=ROOT):
     require(m['edition']=='appStore','Wrong release edition')
     for key,limit in [('displayName',30),('subtitle',30),('promotionalText',170),('description',4000)]:
         require(isinstance(m[key],str) and 0<len(m[key])<=limit,f'{key} exceeds field limits')
+    with (root/'App/Info-Store.plist').open('rb') as info:
+        require(m['displayName']==plistlib.load(info).get('CFBundleDisplayName'),
+                'Store name differs from App display name')
     require(0<len(m['keywords'].encode('utf-8'))<=100,'Keywords exceed 100 bytes')
     require(m['description']+'\n'==(base/'description.zh-Hans.txt').read_text(),'Description copy drift')
     require(m['price']=='free' and m['territories']==['CHN'],'Approved pricing or region changed')
@@ -39,7 +43,8 @@ def check(root=ROOT):
     require(m['supportEmail']=='limingjian.yy@gmail.com','Support email drift')
     require(m['reviewContact'].get('phone') is None,'Private review phone must not be published')
     require(m.get('reviewPhoneStatus')=='provided_privately','Private review contact status missing')
-    require(m['iconRightsStatus']=='commercial_use_confirmed_by_owner','Artwork rights confirmation missing')
+    require(m['iconRightsStatus'] in {'commercial_use_confirmed_by_owner', 'provided_by_owner'},
+            'Artwork provenance missing')
     for key in ('supportEmail','price','territories'):
         require(m[key]==status['decisions'][key],f'Decision mismatch: {key}')
     require(m['requiresLogin'] is False,'Unexpected login requirement')

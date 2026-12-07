@@ -25,7 +25,7 @@
 	<key>ScrollStitchEdition</key>
 	<string>$(SCROLLSTITCH_EDITION)</string>
 	<key>CFBundleDisplayName</key>
-	<string>卷轴控制</string>
+	<string>皮蛋控制</string>
 	<key>CFBundlePackageType</key>
 	<string>XPC!</string>
 	<key>NSExtension</key>

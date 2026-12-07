@@ -16,7 +16,7 @@ struct ScrollMainControl: ControlWidget {
                 Label(phase.title,systemImage:"viewfinder")
             }
         }
-        .displayName("卷轴")
+        .displayName("皮蛋")
         .description("开始滚动截图。在灵动岛点完成后自动保存。")
     }
 }
@@ -28,7 +28,7 @@ struct ScrollNextPageControl: ControlWidget {
             }
             .disabled(phase != .recording && phase != .paused)
         }
-        .displayName("卷轴 · 接下一页")
+        .displayName("皮蛋 · 接下一页")
         .description("暂停换页，或继续录制。")
     }
 }
@@ -40,17 +40,17 @@ struct ScrollLiveActivity: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for:ScrollActivityAttributes.self) { context in
             VStack(alignment:.leading,spacing:12) {
-                Label("卷轴",systemImage:"viewfinder").font(.headline)
+                Label("皮蛋",systemImage:"viewfinder").font(.headline)
                 Text(context.state.message)
                 actions(context.state)
             }.padding().activityBackgroundTint(Color.black).activitySystemActionForegroundColor(.white)
         } dynamicIsland: { context in
             DynamicIsland {
-                DynamicIslandExpandedRegion(.leading) { Image(systemName:"viewfinder").accessibilityLabel("卷轴") }
+                DynamicIslandExpandedRegion(.leading) { Image(systemName:"viewfinder").accessibilityLabel("皮蛋") }
                 DynamicIslandExpandedRegion(.trailing) { Text("第 \(context.state.page+1) 页") }
                 DynamicIslandExpandedRegion(.center) {
                     VStack(spacing: 4) {
-                        Text("卷轴").font(.headline).lineLimit(1)
+                        Text("皮蛋").font(.headline).lineLimit(1)
                         Text(context.state.message).font(.caption).lineLimit(2)
                     }
                 }

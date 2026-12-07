@@ -146,7 +146,7 @@ def product_check(product):
 def store_bundle_check(app, info):
     """Require the full release edition, independent of the bundle filename."""
     require(info.get('ScrollStitchEdition') == 'appStore', 'not an App Store candidate')
-    require(info.get('CFBundleDisplayName') == '卷轴', 'unexpected App name')
+    require(info.get('CFBundleDisplayName') == '皮蛋', 'unexpected App name')
     require(len(list(Path(app).rglob('*.appex'))) == 1, 'Store candidate must contain exactly one control extension')
     require('NSExtension' not in info, 'App declares an extension entry')
     require(info.get('NSScreenCaptureUsageDescription'), 'Store capture permission missing')

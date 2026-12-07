@@ -58,6 +58,50 @@ final class WorkdayCalendarTests: XCTestCase {
         let again = try WorkdayPlanner.plan(rules: [rule], datasets: [:], now: date("2026-10-21", 7, 31))
         XCTAssertEqual(result.occurrences, again.occurrences)
     }
+
+    func testOneTimePinsTheNextBeijingDateAndIgnoresRecurringExceptions() throws {
+        let before = date("2026-12-31", 7, 29)
+        let exact = date("2026-12-31", 7, 30)
+        let draft = WorkdayAlarmRule(mode: .once, exceptions: ["2026-12-31": false, "2027-01-01": true])
+        XCTAssertThrowsError(try draft.validate())
+        let today = draft.preparedForSave(previous: nil, now: before)
+        let plan = try WorkdayPlanner.plan(rules: [today], datasets: [:], now: before)
+        XCTAssertEqual(today.onceOn, "2026-12-31")
+        XCTAssertEqual(plan.occurrences.map(\.date), [exact])
+        XCTAssertTrue(plan.missingYears.isEmpty)
+        XCTAssertFalse(plan.budgetReached)
+        let later = try WorkdayPlanner.plan(rules: [today], datasets: [:], now: exact)
+        XCTAssertTrue(later.occurrences.isEmpty)
+
+        let tomorrow = draft.preparedForSave(previous: nil, now: exact)
+        XCTAssertEqual(tomorrow.onceOn, "2027-01-01")
+        XCTAssertEqual(tomorrow.oneTimeFireDate, date("2027-01-01", 7, 30))
+        var renamed = tomorrow
+        renamed.label = "出门"
+        XCTAssertEqual(renamed.preparedForSave(previous: tomorrow, now: date("2027-01-01", 8)).onceOn, tomorrow.onceOn)
+        XCTAssertNoThrow(try WorkdayPlanner.plan(rules: [today, .init(mode: .everyday)], datasets: [:], now: exact))
+    }
+
+    func testWeeklyAndEverydayCoverClockRepeatChoices() throws {
+        let now = date("2026-12-07")
+        let selections: [Set<Int>] = [[1, 7], [2, 4, 6], [1, 2, 3, 4, 5, 6, 7]]
+        for weekdays in selections {
+            let rule = WorkdayAlarmRule(mode: .weekly, weekdays: weekdays)
+            let dates = try WorkdayPlanner.plan(rules: [rule], datasets: [:], now: now, horizon: 7).occurrences.map(\.date)
+            XCTAssertEqual(dates.count, weekdays.count)
+            XCTAssertEqual(Set(dates.map { WorkdayClock.calendar.component(.weekday, from: $0) }), weekdays)
+        }
+        let everyday = try WorkdayPlanner.plan(rules: [.init(mode: .everyday)], datasets: [:], now: now, horizon: 7)
+        XCTAssertEqual(everyday.occurrences.count, 7)
+    }
+
+    func testReadsExistingRuleWithoutOneTimeDate() throws {
+        let legacy = #"{"id":"b760ce57-3fb8-4179-9029-ef6135d9d136","hour":9,"minute":0,"label":"起床","enabled":true,"mode":"weekly","weekdays":[1],"exceptions":{}}"#
+        let rule = try JSONDecoder().decode(WorkdayAlarmRule.self, from: Data(legacy.utf8))
+        XCTAssertEqual(rule.mode, .weekly)
+        XCTAssertNil(rule.onceOn)
+        XCTAssertNoThrow(try rule.validate())
+    }
     func testCrossYearStopsAtVerifiedCoverage() throws {
         let data = try HolidayDataset.decode(annualBytes())
         let result = try WorkdayPlanner.plan(rules: [.init()], datasets: [2026: data], now: date("2026-12-30"))
@@ -231,9 +275,13 @@ private final class TestAlarmSystem: WorkdayAlarmSystem {
     var scheduleCalls = 0, requests = 0, cancelCalls = 0, readCalls = 0
     var capacity = 1000
     var failCancel = false, failRead = false, throwAfterWrite = false
+    var beforeAuthorization: (() throws -> Void)?
     var beforeSchedule: (() throws -> Void)?
     func requestAuthorization() async throws -> WorkdayAlarmAuthorization {
-        requests += 1; authorization = answer; return answer
+        requests += 1
+        try beforeAuthorization?()
+        authorization = answer
+        return answer
     }
     func alarms() throws -> [WorkdaySystemAlarm] {
         readCalls += 1
@@ -533,6 +581,110 @@ final class WorkdayEngineTests: XCTestCase {
         XCTAssertFalse(result.confirmed.map(\.id).contains(id))
         XCTAssertNil(system.stored[id])
         XCTAssertEqual(result.confirmed.count, 64)
+    }
+
+    func testOneTimeSurvivesRestartAndRearmsOnlyAfterExplicitlyEnabled() async throws {
+        let root = try temporaryRoot(); defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("state"), system = TestAlarmSystem()
+        let now = date("2026-12-07", 7, 29)
+        let rule = WorkdayAlarmRule(mode: .once).preparedForSave(previous: nil, now: now)
+        let engine = try WorkdayAlarmEngine(file: file, system: system)
+        let first = try await engine.reconcile(rules: [rule], datasets: [:], now: now)
+        XCTAssertEqual(first.confirmed.count, 1)
+        let event = try XCTUnwrap(first.confirmed.first)
+        let reopened = try WorkdayAlarmEngine(file: file, system: system)
+        let again = try await reopened.reconcile(datasets: [:], now: now)
+        XCTAssertEqual(again.confirmed, [event])
+        XCTAssertEqual(system.scheduleCalls, 1)
+
+        let after = date("2026-12-07", 7, 31)
+        try reopened.markCompleted(event.id)
+        let stopped = try WorkdayAlarmEngine(file: file, system: system)
+        let saved = try XCTUnwrap(stopped.state.rules.first)
+        XCTAssertFalse(saved.enabled)
+        let stoppedReport = try await stopped.reconcile(datasets: [:], now: after)
+        XCTAssertTrue(stoppedReport.confirmed.isEmpty)
+        XCTAssertEqual(system.scheduleCalls, 1)
+
+        var rearmed = saved
+        rearmed.enabled = true
+        rearmed = rearmed.preparedForSave(previous: saved, now: after)
+        let next = try await stopped.reconcile(rules: [rearmed], datasets: [:], now: after)
+        XCTAssertEqual(next.confirmed.map(\.date), [date("2026-12-08", 7, 30)])
+        XCTAssertNotEqual(next.confirmed.first?.id, event.id)
+        XCTAssertEqual(system.scheduleCalls, 2)
+    }
+
+    func testExpiredOneTimeKeepsRingingAndDisablesAfterSuccessfulReadback() async throws {
+        let root = try temporaryRoot(); defer { try? FileManager.default.removeItem(at: root) }
+        let system = TestAlarmSystem()
+        let engine = try WorkdayAlarmEngine(file: root.appendingPathComponent("state"), system: system)
+        let now = date("2026-12-07", 7, 29), after = date("2026-12-07", 7, 31)
+        let rule = WorkdayAlarmRule(mode: .once).preparedForSave(previous: nil, now: now)
+        let report = try await engine.reconcile(rules: [rule], datasets: [:], now: now)
+        let id = try XCTUnwrap(report.confirmed.first?.id)
+        // At the due time the daemon can still report the scheduled ID without alerting.
+        try await engine.reconcile(datasets: [:], now: date("2026-12-07", 7, 30))
+        XCTAssertEqual(engine.state.rules.first?.enabled, true)
+        XCTAssertEqual(system.cancelCalls, 0)
+
+        system.stored[id] = WorkdaySystemAlarm(id: id, ringing: true)
+        try await engine.reconcile(datasets: [:], now: after)
+        XCTAssertEqual(engine.state.rules.first?.enabled, true)
+        XCTAssertEqual(system.cancelCalls, 0)
+
+        system.stored[id] = nil
+        system.failRead = true
+        try await engine.reconcile(datasets: [:], now: after)
+        XCTAssertEqual(engine.state.rules.first?.enabled, true)
+        system.failRead = false
+        try await engine.reconcile(datasets: [:], now: after)
+        XCTAssertEqual(engine.state.rules.first?.enabled, false)
+        XCTAssertEqual(system.scheduleCalls, 1)
+    }
+
+    func testStopDuringFailedPermissionReadDoesNotRestoreOneTimeRule() async throws {
+        let root = try temporaryRoot(); defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("state"), system = TestAlarmSystem()
+        let engine = try WorkdayAlarmEngine(file: file, system: system)
+        let now = date("2026-12-07", 7, 29), fire = date("2026-12-07", 7, 30)
+        let rule = WorkdayAlarmRule(mode: .once).preparedForSave(previous: nil, now: now)
+        let first = try await engine.reconcile(rules: [rule], datasets: [:], now: now)
+        let id = try XCTUnwrap(first.confirmed.first?.id)
+        system.authorization = .notDetermined
+        system.failRead = true
+        system.beforeAuthorization = {
+            system.stored[id] = nil
+            try engine.markCompleted(id)
+        }
+        defer { system.beforeAuthorization = nil }
+        let weekly = WorkdayAlarmRule(hour: 8, mode: .weekly)
+        let refreshed = try await engine.reconcile(rules: [rule, weekly], datasets: [:], now: fire, requestPermission: true)
+        let saved = try WorkdayAlarmEngine(file: file, system: system)
+        XCTAssertEqual(saved.state.rules.map(\.enabled), [false, true])
+        XCTAssertEqual(system.requests, 1)
+        XCTAssertEqual(system.scheduleCalls, 1)
+        XCTAssertTrue(refreshed.confirmed.isEmpty)
+    }
+
+    func testStoppingOldOneTimeDoesNotDisableEditedTime() async throws {
+        let root = try temporaryRoot(); defer { try? FileManager.default.removeItem(at: root) }
+        let system = TestAlarmSystem()
+        let engine = try WorkdayAlarmEngine(file: root.appendingPathComponent("state"), system: system)
+        let now = date("2026-12-07", 7, 29), after = date("2026-12-07", 7, 31)
+        let rule = WorkdayAlarmRule(mode: .once).preparedForSave(previous: nil, now: now)
+        let report = try await engine.reconcile(rules: [rule], datasets: [:], now: now)
+        let oldID = try XCTUnwrap(report.confirmed.first?.id)
+        system.stored[oldID] = WorkdaySystemAlarm(id: oldID, ringing: true)
+        var changed = rule
+        changed.hour = 8
+        changed = changed.preparedForSave(previous: rule, now: after)
+        try await engine.reconcile(rules: [changed], datasets: [:], now: after)
+        try engine.markCompleted(oldID)
+        let checked = try await engine.reconcile(datasets: [:], now: after)
+        XCTAssertEqual(engine.state.rules.first?.enabled, true)
+        XCTAssertEqual(checked.confirmed.map(\.date), [date("2026-12-07", 8, 30)])
+        XCTAssertEqual(system.scheduleCalls, 2)
     }
     func testActualBundledRulesAndPersonalChangeReachSystemReconciliation() async throws {
         let root = try temporaryRoot(); defer { try? FileManager.default.removeItem(at: root) }

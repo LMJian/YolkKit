@@ -25,7 +25,7 @@ final class CaptureOverlayTests: XCTestCase {
         context.fill(CGRect(x:90,y:480,width:420,height:330))
         if sharing {
             text("屏幕共享",x:230,top:620,size:32)
-            text("卷轴",x:180,top:710)
+            text("皮蛋",x:180,top:710)
             text("停止共享",x:230,top:790,size:32)
         } else if controls {
             text("5G VPN",x:70,top:155)
