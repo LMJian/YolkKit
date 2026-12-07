@@ -578,4 +578,24 @@ final class WorkdayEngineTests: XCTestCase {
         XCTAssertEqual(system.cancelCalls, 0)
         XCTAssertNotNil(system.stored[external])
     }
+    func testFailedReplacementClearsPreviouslyConfirmedReport() async throws {
+        let root = try temporaryRoot(); defer { try? FileManager.default.removeItem(at: root) }
+        let system = TestAlarmSystem()
+        let parent = root.appendingPathComponent("alarms")
+        let engine = try WorkdayAlarmEngine(file: parent.appendingPathComponent("state"), system: system)
+        let rule = WorkdayAlarmRule(mode: .everyday)
+        let now = date("2026-10-21")
+        let initial = try await engine.reconcile(rules: [rule], datasets: [:], now: now)
+        XCTAssertFalse(initial.confirmed.isEmpty)
+        try FileManager.default.removeItem(at: parent)
+        try Data("not a directory".utf8).write(to: parent)
+
+        do {
+            try await engine.reconcile(rules: [rule], datasets: [:], now: now)
+            XCTFail("An unchanged rule must still report a persistence failure")
+        } catch {}
+        XCTAssertNil(engine.report)
+        XCTAssertEqual(engine.state.rules, [rule])
+        XCTAssertEqual(system.scheduleCalls, initial.confirmed.count)
+    }
 }

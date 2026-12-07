@@ -54,7 +54,8 @@ struct CropCanvas: View {
                             height:CGFloat(size.height-selection.top-selection.bottom)/CGFloat(size.height)*height)
             ZStack(alignment:.topLeading) {
                 RoundedRectangle(cornerRadius:16).fill(Color(uiColor:.tertiarySystemFill))
-                Image(uiImage:image).resizable().frame(width:width,height:height).position(x:rect.midX,y:rect.midY).accessibilityHidden(true)
+                Image(uiImage:image).resizable().frame(width:width,height:height).position(x:rect.midX,y:rect.midY)
+                    .accessibilityLabel("裁剪原图，\(size.width) × \(size.height) 像素")
                 Path { p in p.addRect(rect);p.addRect(crop) }.fill(.black.opacity(0.4),style:FillStyle(eoFill:true)).allowsHitTesting(false)
                 Rectangle().stroke(Color.accentColor,lineWidth:2).frame(width:crop.width,height:crop.height).position(x:crop.midX,y:crop.midY).allowsHitTesting(false)
                 handle("top",title:"上边界",value:selection.top,length:height,point:CGPoint(x:crop.midX,y:crop.minY))

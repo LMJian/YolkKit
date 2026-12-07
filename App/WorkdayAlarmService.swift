@@ -108,14 +108,17 @@ final class WorkdayAlarmService: ObservableObject {
         return error == nil && report?.issues.isEmpty != false
     }
 
-    func refresh(requestPermission: Bool = false, replacement: [WorkdayAlarmRule]? = nil) async {
-        guard !busy else { needsRefresh = true; return }
+    @discardableResult
+    func refresh(requestPermission: Bool = false, replacement: [WorkdayAlarmRule]? = nil) async -> Bool {
+        guard !busy else { needsRefresh = true; return false }
         busy = true; error = nil
+        var reconciled = false
         do {
             try load()
             if !Task.isCancelled, let engine, let catalog {
                 _ = try await engine.reconcile(rules: replacement, datasets: catalog.datasets,
                                                requestPermission: requestPermission)
+                reconciled = true
                 error = engine.report?.issues.first ?? catalog.warning
             }
         } catch { self.error = error.localizedDescription }
@@ -133,6 +136,7 @@ final class WorkdayAlarmService: ObservableObject {
                 if interval > (catalog.checkedAt == nil ? 3600 : 86_400) { await updateCalendar() }
             }
         }
+        return reconciled
     }
 
     func save(_ rule: WorkdayAlarmRule) async -> Bool {
@@ -145,10 +149,9 @@ final class WorkdayAlarmService: ObservableObject {
         do {
             _ = try WorkdayPlanner.plan(rules: next, datasets: datasets, now: Date())
         } catch { self.error = error.localizedDescription; return false }
-        await refresh(requestPermission: rule.enabled, replacement: next)
         // Settings may be saved even if permission or the system schedule failed;
         // the home screen then exposes that issue and confirmed coverage.
-        return rules.contains(rule)
+        return await refresh(requestPermission: rule.enabled, replacement: next)
     }
     func toggle(_ rule: WorkdayAlarmRule, enabled: Bool) async {
         var changed = rule; changed.enabled = enabled

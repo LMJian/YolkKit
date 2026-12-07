@@ -79,6 +79,7 @@ public final class WorkdayAlarmEngine {
         guard !isBusy else { throw WorkdayError.scheduling("正在更新闹钟，请稍候再试。") }
         isBusy = true
         defer { isBusy = false }
+        report = nil
         let rules = rules ?? state.rules
         let plan = try WorkdayPlanner.plan(rules: rules, datasets: datasets, now: now)
         var issues = [String](), actual = [WorkdaySystemAlarm]()

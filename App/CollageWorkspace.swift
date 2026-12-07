@@ -4,6 +4,7 @@ private enum CollagePage:Hashable {case editor,result}
 struct CollageWorkspaceView:View {
     @StateObject private var model=PrototypeModel()
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var path:[CollagePage]=[]
     @State private var picker:CollagePickerRequest?
     @State private var cropping:SourceAsset?
@@ -30,8 +31,10 @@ struct CollageWorkspaceView:View {
         .sheet(item:$cropping,onDismiss:{model.collagePreview=nil;model.collagePreviewAssetID=nil}) {asset in
             CollageCropEditor(model:model,asset:asset)
         }
-        .sheet(item:$model.imageShare) {session in
-            ImageShareActivity(session:session) {completed,failed in model.finishImageShare(completed:completed,failed:failed)}
+        .sheet(item:$model.imageShare,onDismiss:model.imageShareDismissed) {session in
+            ImageShareActivity(session:session) {completed,failed in
+                model.finishImageShare(sessionID:session.id,completed:completed,failed:failed)
+            }
         }
         .sheet(item:$model.diagnostic) {DiagnosticActivity(export:$0)}
         .sheet(isPresented:$outputOptions) {optionsSheet}
@@ -72,6 +75,8 @@ struct CollageWorkspaceView:View {
                             Button("查看作品") {path.append(.result)}.buttonStyle(PrimaryActionStyle())
                         }
                         Button("继续制作") { path.append(.editor) }.buttonStyle(PrimaryActionStyle(secondary:true))
+                        Text("最后一次操作 24 小时后，本机草稿可能自动清理。要长期保留，请保存到照片或分享存档。")
+                            .font(.footnote).foregroundStyle(.secondary)
                         Button("清除本次素材",role:.destructive) {confirmClear=true}.disabled(model.operationLocked)
                         Button("导出诊断信息") { model.exportDiagnostics() }.disabled(model.operationLocked)
                     }.padding(20).background(.background,in:RoundedRectangle(cornerRadius:22))
@@ -82,7 +87,7 @@ struct CollageWorkspaceView:View {
                 VStack(alignment: .leading, spacing: 12) {
                     Text("使用方法").font(.headline)
                     Text("选择图片后调整顺序、裁剪、间距和背景，再生成并保存拼图。")
-                    Text("未保存作品保留在本机。清除素材需再次确认。")
+                    Text("卷轴在本机保留一个当前草稿。手动清除素材前会再次确认。")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
                 .padding(20).frame(maxWidth: .infinity, alignment: .leading)
@@ -103,6 +108,11 @@ struct CollageWorkspaceView:View {
         }, cancel: cancelWork)
         .navigationTitle("调整拼图")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .principal) {
+                Text("调整拼图").font(.headline).accessibilityAddTraits(.isHeader)
+            }
+        }
     }
     private func openCollagePicker(replacing:UUID? = nil) {
         guard model.canEdit,let edit=model.snapshot.edit else {return}
@@ -111,16 +121,12 @@ struct CollageWorkspaceView:View {
     }
     private var resultPage:some View {
         VStack(spacing:0) {
-            HStack {
-                if let result=model.result { Text("\(result.format.uppercased()) · \(result.size.width) × \(result.size.height)").font(.caption).foregroundStyle(.secondary) }
-                Spacer()
-                Button("导出选项") { outputOptions=true }.font(.subheadline).frame(minHeight:44).disabled(model.operationLocked)
-            }.padding(.horizontal,20)
+            exportHeader
             if let preview=model.preview {
                 ZoomableResult(image:preview,zoomCommand:zoomCommand).overlay(alignment:.topTrailing) {
                     HStack(spacing:0) {
-                        Button { zoomCommand-=1 } label:{Image(systemName:"minus.magnifyingglass").frame(width:44,height:44)}.accessibilityLabel("缩小预览")
-                        Button { zoomCommand+=1 } label:{Image(systemName:"plus.magnifyingglass").frame(width:44,height:44)}.accessibilityLabel("放大预览")
+                        zoomButton("minus.magnifyingglass", label: "缩小预览", by: -1)
+                        zoomButton("plus.magnifyingglass", label: "放大预览", by: 1)
                     }.background(.regularMaterial,in:Capsule()).padding(12)
                 }
             } else {
@@ -129,13 +135,12 @@ struct CollageWorkspaceView:View {
         }
         .background(Color(uiColor:.systemGroupedBackground))
         .navigationTitle("拼图预览").navigationBarTitleDisplayMode(.inline)
-        .navigationBarBackButtonHidden(true)
         .toolbar {
-            ToolbarItem(placement:.topBarLeading) {
+            ToolbarItem(placement:.primaryAction) {
                 Button {
                     if path.contains(.editor) { path.removeLast() } else { path = [.editor] }
                 } label: {
-                    Text("调整").fixedSize()
+                    Label("调整", systemImage: "slider.horizontal.3")
                 }.accessibilityLabel("调整作品").disabled(model.operationLocked)
             }
             ToolbarItem(placement:.topBarTrailing) {
@@ -154,6 +159,37 @@ struct CollageWorkspaceView:View {
         } message:{Text("此操作会向相册添加一张图片。如果上次已经保存成功，相册会出现重复图片。")}
         .onAppear { if model.preview == nil { model.restoreResult() } }
     }
+    private var exportHeader: some View {
+        let options = Button("导出选项") { outputOptions = true }
+            .font(.subheadline).frame(minHeight: 44).disabled(model.operationLocked)
+        let summary = Text(exportSummary).font(.caption).foregroundStyle(.secondary)
+        return Group {
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 4) {
+                    options
+                    if !exportSummary.isEmpty {
+                        summary.lineLimit(1).minimumScaleFactor(0.7)
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                HStack { summary; Spacer(); options }
+            }
+        }
+        .padding(.horizontal, 20)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var exportSummary: String {
+        guard let result = model.result else { return "" }
+        return "\(result.format.uppercased()) · \(result.size.width) × \(result.size.height)"
+    }
+
+    private func zoomButton(_ symbol: String, label: String, by step: Int) -> some View {
+        Button { zoomCommand += step } label: {
+            Image(systemName: symbol).resizable().scaledToFit()
+                .frame(width: 24, height: 24).frame(width: 44, height: 44).contentShape(Rectangle())
+        }.accessibilityLabel(label)
+    }
     private var exportBar:some View {
         VStack(spacing:12) {
             if model.photoState == .denied || model.photoState == .restricted {
@@ -166,18 +202,29 @@ struct CollageWorkspaceView:View {
             } else if model.photoState == .unknown {
                 Text("上次保存结果待确认，请先查看相册。卷轴不会自动重复保存。").font(.footnote).foregroundStyle(.secondary)
             } else if model.photoState == .failed { Text("没有完成保存，图片仍在这里，可以重试或分享。").font(.footnote).foregroundStyle(.secondary) }
-            HStack(spacing:12) {
-                Button {
-                    if model.photoState == .unknown { confirmRepeat=true } else { model.saveToPhotos() }
-                } label: {
-                    HStack { if model.photoState.isBusy { ProgressView().tint(.white) } else { Image(systemName:model.photoState == .saved ? "checkmark.circle.fill" : "square.and.arrow.down") };Text(saveLabel) }
-                }.buttonStyle(PrimaryActionStyle()).disabled(model.operationLocked || model.result == nil || model.photoState == .saved)
-                Button { model.shareImage() } label:{Label("分享",systemImage:"square.and.arrow.up")}
-                    .buttonStyle(PrimaryActionStyle(secondary:true)).frame(maxWidth:125).disabled(model.operationLocked || model.result == nil)
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(spacing: 8) { saveButton; shareButton }
+            } else {
+                HStack(spacing: 12) { saveButton; shareButton.frame(maxWidth: 125) }
             }
             Text(model.shareFeedback ?? (model.photoState == .saved ? "已保存到相册" : "确认内容完整后，保存这张图片"))
-                .font(.caption).foregroundStyle(model.photoState == .saved ? Color.green : Color.secondary)
+                .font(.caption).foregroundStyle(model.shareFeedback == nil && model.photoState == .saved ? Color.green : Color.secondary)
         }.padding(.horizontal,20).padding(.vertical,14).background(.bar)
+    }
+    private var saveButton: some View {
+        Button {
+            if model.photoState == .unknown { confirmRepeat=true } else { model.saveToPhotos() }
+        } label: {
+            HStack {
+                if model.photoState.isBusy { ProgressView().tint(.white).accessibilityHidden(true) }
+                else { Image(systemName:model.photoState == .saved ? "checkmark.circle.fill" : "square.and.arrow.down") }
+                Text(saveLabel)
+            }
+        }.buttonStyle(PrimaryActionStyle()).disabled(model.operationLocked || model.result == nil || model.photoState == .saved)
+    }
+    private var shareButton: some View {
+        Button { model.shareImage() } label:{Label("分享",systemImage:"square.and.arrow.up")}
+            .buttonStyle(PrimaryActionStyle(secondary:true)).disabled(model.operationLocked || model.result == nil)
     }
     private var saveLabel:String {
         switch model.photoState {

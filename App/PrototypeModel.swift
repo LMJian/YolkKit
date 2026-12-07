@@ -56,6 +56,7 @@ enum PrototypeResult: Sendable {
     @Published var collagePreviewAssetID: UUID?
     @Published var needsAdjustment=false
     @Published var shareFeedback: String?
+    private var shareFeedbackSessionID: UUID?
     private var generationFormat: ImageFormat?
     var isGenerating: Bool { generationFormat != nil || (busy && status == "正在生成图片…") }
     private let photoController=PhotoExportController(writer:PhotoKitWriter())
@@ -122,6 +123,7 @@ enum PrototypeResult: Sendable {
     }
     private func clearOutput() {
         proposal=nil; downscale=nil; preview=nil; artifact=nil; result=nil; analysis=""; metrics=""; shareFeedback=nil
+        shareFeedbackSessionID = nil
         needsAdjustment=false
         photoController.restore(nil)
     }
@@ -411,6 +413,8 @@ enum PrototypeResult: Sendable {
     }
     func saveToPhotos(confirmedRepeat: Bool = false) {
         guard let store, let result, !operationLocked else { return }
+        shareFeedback = nil
+        shareFeedbackSessionID = nil
         preparingExport=true
         Task { [weak self] in
             guard let self else { return }
@@ -421,6 +425,7 @@ enum PrototypeResult: Sendable {
     func shareImage() {
         guard let store, let result, !operationLocked else { return }
         preparingExport=true; errorMessage=nil;shareFeedback=nil
+        shareFeedbackSessionID = nil
         Task { [weak self] in
             let access=await Task.detached { () -> Result<[ResultAccess],any Error> in
                 do {
@@ -431,15 +436,24 @@ enum PrototypeResult: Sendable {
             guard let self else { return }
             self.preparingExport=false
             switch access {
-            case .success(let value): self.imageShare=ImageShareSession(accesses:value)
+            case .success(let value):
+                let session = ImageShareSession(accesses: value)
+                self.shareFeedbackSessionID = session.id
+                self.imageShare = session
             case .failure(let error): self.report(error)
             }
         }
     }
-    func finishImageShare(completed: Bool, failed: Bool) {
+    func finishImageShare(sessionID: UUID, completed: Bool, failed: Bool) {
+        guard shareFeedbackSessionID == sessionID else { return }
         imageShare=nil
-        status=failed ? "未能分享，图片仍保留，可以重新选择分享方式" : completed ? "图片已交给所选应用" : "图片已保留，可继续查看或保存"
+        status=failed ? "未能分享，图片仍保留，可以重新选择分享方式" : completed ? "系统分享操作已完成" : "图片已保留，可继续查看或保存"
         shareFeedback=status
+    }
+    func imageShareDismissed() {
+        if let sessionID = shareFeedbackSessionID, shareFeedback == nil {
+            finishImageShare(sessionID: sessionID, completed: false, failed: false)
+        }
     }
     func clearTask() {
         guard let store, let task = snapshot.manifest, !operationLocked else { return }

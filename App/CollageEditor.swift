@@ -17,6 +17,7 @@ struct CollageWorkProgress: View {
 
 struct CollageEditorList: View {
     @ObservedObject var model: PrototypeModel
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let add: () -> Void
     let retry: (UUID) -> Void
     let crop: (SourceAsset) -> Void
@@ -27,9 +28,13 @@ struct CollageEditorList: View {
         List {
             if let edit=model.snapshot.edit {
                 Section {
-                    ViewThatFits(in:.horizontal) {
-                        HStack { addButton(edit); Spacer(); undoButton(edit) }
+                    if dynamicTypeSize.isAccessibilitySize {
                         VStack(alignment:.leading) { addButton(edit); undoButton(edit) }
+                    } else {
+                        ViewThatFits(in:.horizontal) {
+                            HStack { addButton(edit); Spacer(); undoButton(edit) }
+                            VStack(alignment:.leading) { addButton(edit); undoButton(edit) }
+                        }
                     }
                     Text(edit.imports.count>=20 ? "已选满 20 张，可移除后再添加。" : "长按图片右侧的排序柄拖动，也可以使用上移、下移。")
                         .font(.footnote).foregroundStyle(.secondary)
@@ -37,7 +42,8 @@ struct CollageEditorList: View {
                 } header: { Text("图片 · \(edit.imports.count)/20") }
                 Section {
                     ForEach(Array(edit.imports.enumerated()),id:\.element.id) { index,record in
-                        row(record,index:index,total:edit.imports.count)
+                        row(record,index:index,total:edit.imports.count,
+                            isCropped: edit.crops.contains { $0.assetID == record.asset?.id })
                             .moveDisabled(!model.canEdit)
                     }
                     .onMove { indices,destination in
@@ -86,11 +92,12 @@ struct CollageEditorList: View {
             .frame(minHeight:44).disabled(!model.canEdit || edit.undo == nil)
             .accessibilityHint(edit.undo.map { "撤销上次\($0.label)" } ?? "没有可撤销的操作")
     }
-    private func row(_ record:ImportRecord,index:Int,total:Int) -> some View {
+    private func row(_ record:ImportRecord,index:Int,total:Int,isCropped:Bool) -> some View {
         VStack(alignment:.leading,spacing:8) {
             HStack(spacing:12) {
                 if let id=record.asset?.id,let image=model.thumbnails[id] {
-                    Image(uiImage:image).resizable().scaledToFit().frame(width:58,height:70).accessibilityHidden(true)
+                    Image(uiImage:image).resizable().scaledToFit().frame(width:58,height:70)
+                        .accessibilityLabel("图片 \(index + 1) 的原图预览")
                 } else {
                     Image(systemName:record.asset == nil ? "exclamationmark.triangle":"photo")
                         .frame(width:58,height:70).accessibilityHidden(true)
@@ -99,24 +106,29 @@ struct CollageEditorList: View {
                     Text("图片 \(index+1)").font(.headline)
                     if record.asset == nil {
                         Text(record.issue == .loading ? "正在载入…":"未能载入，重新选择或移除").font(.caption).foregroundStyle(.secondary)
-                    } else if model.snapshot.edit?.crops.contains(where:{$0.assetID==record.asset?.id}) == true {
-                        Text("已裁剪").font(.caption).foregroundStyle(.secondary)
+                    } else if let asset = record.asset {
+                        Text("\(asset.size.width) × \(asset.size.height) 像素\(isCropped ? " · 已裁剪" : "")")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                 }
-            }
+            }.accessibilityElement(children: .contain)
             ViewThatFits(in:.horizontal) {
-                HStack(spacing:16) { imageAction(record); moveButtons(record,index:index,total:total); removeButton(record,index:index) }
+                HStack(spacing:16) { imageAction(record,index:index); moveButtons(record,index:index,total:total); removeButton(record,index:index) }
                 VStack(alignment:.leading,spacing:0) {
-                    HStack { imageAction(record); removeButton(record,index:index) }
+                    HStack { imageAction(record,index:index); removeButton(record,index:index) }
                     moveButtons(record,index:index,total:total)
                 }
             }
         }.padding(.vertical,6).disabled(!model.canEdit)
     }
-    @ViewBuilder private func imageAction(_ record:ImportRecord) -> some View {
+    @ViewBuilder private func imageAction(_ record:ImportRecord,index:Int) -> some View {
         if let asset=record.asset {
             Button("裁剪",systemImage:"crop") { crop(asset) }.frame(minHeight:44)
-        } else { Button("重新选择") { retry(record.id) }.frame(minHeight:44) }
+                .accessibilityLabel("裁剪图片 \(index + 1)")
+        } else {
+            Button("重新选择") { retry(record.id) }.frame(minHeight:44)
+                .accessibilityLabel("重新选择图片 \(index + 1)")
+        }
     }
     private func moveButtons(_ record:ImportRecord,index:Int,total:Int) -> some View {
         HStack(spacing:12) {
