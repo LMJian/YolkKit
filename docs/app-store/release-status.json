@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "asOf": "2026-11-29",
-  "scope": "Store preparation with historical build acceptance and current Tencent filing review status",
+  "asOf": "2026-12-08",
+  "scope": "Approved APP filing with local display configuration and pending Apple validation",
   "decisions": {
     "edition": "full",
     "price": "free",
@@ -16,19 +16,14 @@
   },
   "pending": [
     {
-      "id": "mainland-filing",
-      "status": "tencent_initial_review_in_progress",
-      "reason": "用户已于2026-11-29提交腾讯云首次APP备案；本轮刷新仍为腾讯云审核中。等待审核电话、工信部短信核验及管局核发真实APP备案号。"
-    },
-    {
       "id": "app-filing-display",
-      "status": "prepared_awaiting_filing_number",
-      "reason": "本地可空filingNumber配置与帮助页展示代码已准备。当前两份配置均为null；获批后填写真实APP编号并生成对应候选构建。"
+      "status": "configured_locally",
+      "reason": "两份ProductInfo.json已填写京ICP备2026086522号-1A，包含真实编号的6项ProductInformation测试通过。当前本地候选名称为皮蛋，Apple已批准版本及备案名称为卷轴，待明确后续名称方案后准备上传构建。"
     },
     {
       "id": "mainland-availability",
-      "status": "awaiting_verified_filing_number",
-      "reason": "取得真实备案号后回填App Store Connect并读回核验与供应结果。2026-11-29中国区公开查询返回0条结果，Apple后台供应沿用2026-11-22已核实记录。"
+      "status": "apple_filing_save_failed",
+      "reason": "2026-12-08在App Store Connect尝试保存完整APP备案号，页面返回发生错误、请稍后重试，尚未确认保存与核验成功；中国区公开lookup返回0条结果。"
     }
   ],
   "completed": [
@@ -214,6 +209,11 @@
       "id": "public-page-recheck-20261129",
       "status": "http200_verified",
       "verification": "介绍、支持、隐私页均返回HTTP 200；介绍与隐私正文逐字节匹配当前仓库。"
+    },
+    {
+      "id": "mainland-filing",
+      "status": "complete",
+      "reason": "2026-12-08在腾讯云官方控制台读回卷轴APP备案号京ICP备2026086522号-1A，服务状态正常，管局审核通过。"
     }
   ],
   "handoffNotes": [

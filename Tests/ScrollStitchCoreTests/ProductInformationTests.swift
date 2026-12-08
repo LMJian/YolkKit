@@ -35,7 +35,7 @@ final class ProductInformationTests: XCTestCase {
     }
 
     func testAppFilingNumberIncludesFixedOfficialLookupLink() throws {
-        for number in ["京ICP备2026000000号-1A", "京ICP备2026000000-1A"] {
+        for number in ["京ICP备2026086522号-1A", "京ICP备2026000000号-1A", "京ICP备2026000000-1A"] {
             let object: [String: Any] = [
                 "schemaVersion": 1, "policyVersion": "2026-11-29", "effectiveDate": "2026-11-29",
                 "sections": [["title": "应用信息", "body": "在本机处理图片。"]],
