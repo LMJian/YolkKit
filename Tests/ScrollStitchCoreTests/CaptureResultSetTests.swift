@@ -7,7 +7,7 @@ private actor BatchPhotoWriter:PhotoLibraryWriting {
     var writes=0
     func authorization() async -> PhotoAuthorization {.authorized}
     func requestAddOnly() async -> PhotoAuthorization {.authorized}
-    func write(fileURL:URL) async throws {writes+=1}
+    func write(fileURL:URL, pairedVideoURL: URL?) async throws {writes+=1}
     func count() -> Int {writes}
 }
 final class CaptureResultSetTests:XCTestCase {

@@ -1,6 +1,10 @@
 import SwiftUI
 
 private enum CollagePage:Hashable {case editor,result}
+private struct CollageExportOptionsRequest: Identifiable {
+    let id = UUID()
+    let format: CollageOutputFormat
+}
 struct CollageWorkspaceView:View {
     @StateObject private var model=PrototypeModel()
     @Environment(\.scenePhase) private var scenePhase
@@ -11,9 +15,9 @@ struct CollageWorkspaceView:View {
     @State private var confirmClear=false
     @State private var confirmRepeat=false
     @State private var downscalePrompt=false
-    @State private var outputOptions=false
+    @State private var outputOptions: CollageExportOptionsRequest?
     @State private var openGenerated=false
-    @State private var format=ImageFormat.jpeg
+    @State private var format = CollageOutputFormat.jpeg
     @State private var zoomCommand=0
     var body:some View {
         NavigationStack(path:$path) {
@@ -37,7 +41,14 @@ struct CollageWorkspaceView:View {
             }
         }
         .sheet(item:$model.diagnostic) {DiagnosticActivity(export:$0)}
-        .sheet(isPresented:$outputOptions) {optionsSheet}
+        .sheet(item: $outputOptions) { request in
+            CollageExportOptionsSheet(model: model, selection: request.format) { chosen in
+                format = chosen
+                outputOptions = nil
+                openGenerated = true
+                model.generate(format: chosen)
+            }
+        }
         .alert("暂时无法完成",isPresented:Binding(get:{model.errorMessage != nil},set:{if !$0 {model.errorMessage=nil}})) {
             Button("知道了",role:.cancel) {model.errorMessage=nil}
         } message:{Text(model.errorMessage ?? "")}
@@ -51,6 +62,9 @@ struct CollageWorkspaceView:View {
         } message:{if let plan=model.downscale {Text("将生成 \(plan.size.width) × \(plan.size.height) 像素的图片。原始素材会保留。")}}
         .onChange(of:scenePhase) {_,phase in if phase == .active {model.refresh()} else {model.suspendMeasurements()}}
         .onChange(of:model.downscale != nil) {_,value in if value {downscalePrompt=true}}
+        .onChange(of: model.hasLivePhotoSources) { _, hasLivePhoto in
+            if !hasLivePhoto && format == .livePhoto { format = .jpeg }
+        }
         .onChange(of:model.busy) {_,busy in
             if !busy,path.last == .editor,model.canEdit {model.loadThumbnails()}
         }
@@ -101,7 +115,7 @@ struct CollageWorkspaceView:View {
     }
     private var editor:some View {
         CollageEditorList(model: model, add: { openCollagePicker() }, retry: { openCollagePicker(replacing: $0) },
-                          crop: { cropping = $0 }, generate: {
+                          crop: { cropping = $0 }, outputOptions: showOutputOptions, generate: {
             openGenerated = true
             model.generate(format: format)
         }, cancel: cancelWork)
@@ -128,6 +142,8 @@ struct CollageWorkspaceView:View {
                         zoomButton("plus.magnifyingglass", label: "放大预览", by: 1)
                     }.background(.regularMaterial,in:Capsule()).padding(12)
                 }
+            } else if model.busy {
+                CollageWorkProgress(status: model.status, cancel: cancelWork)
             } else {
                 ContentUnavailableView { Label("图片已保留",systemImage:"photo") } description:{Text("点下方按钮重新载入预览，也可以直接保存或分享。")} actions:{Button("载入预览") { model.restoreResult() }.disabled(model.operationLocked)}
             }
@@ -155,11 +171,11 @@ struct CollageWorkspaceView:View {
         .alert(model.photoState == .unknown ? "先确认相册中是否已有图片" : "再保存一份？",isPresented:$confirmRepeat) {
             Button("取消",role:.cancel) {}
             Button(model.photoState == .unknown ? "已检查，仍要保存" : "确认再存一份") { model.saveToPhotos(confirmedRepeat:true) }
-        } message:{Text("此操作会向相册添加一张图片。如果上次已经保存成功，相册会出现重复图片。")}
+        } message:{Text("此操作会向相册添加一份作品。如果上次已经保存成功，相册会出现重复作品。")}
         .onAppear { if model.preview == nil { model.restoreResult() } }
     }
     private var exportHeader: some View {
-        let options = Button("导出选项") { outputOptions = true }
+        let options = Button("导出选项", action: showOutputOptions)
             .font(.subheadline).frame(minHeight: 44).disabled(model.operationLocked)
         let summary = Text(exportSummary).font(.caption).foregroundStyle(.secondary)
         return Group {
@@ -180,7 +196,20 @@ struct CollageWorkspaceView:View {
 
     private var exportSummary: String {
         guard let result = model.result else { return "" }
-        return "\(result.format.uppercased()) · \(result.size.width) × \(result.size.height)"
+        let kind = result.livePhotoVideo == nil ? result.format.uppercased() : "实况照片"
+        return "\(kind) · \(result.size.width) × \(result.size.height)"
+    }
+
+    private var isLivePhoto: Bool { model.result?.livePhotoVideo != nil }
+
+    private func showOutputOptions() {
+        let selection: CollageOutputFormat
+        if let result = model.result {
+            selection = result.livePhotoVideo != nil ? .livePhoto : (result.format == "png" ? .png : .jpeg)
+        } else {
+            selection = format
+        }
+        outputOptions = CollageExportOptionsRequest(format: selection)
     }
 
     private func zoomButton(_ symbol: String, label: String, by step: Int) -> some View {
@@ -193,7 +222,8 @@ struct CollageWorkspaceView:View {
         VStack(spacing:12) {
             if model.photoState == .denied || model.photoState == .restricted {
                 HStack(alignment:.top) {
-                    Text(model.photoState == .restricted ? "系统限制了添加照片，仍可通过分享导出。" : "尚未允许添加照片，仍可使用分享。")
+                    Text(isLivePhoto ? "添加照片受限。实况照片需要保存到相册，静态封面仍可分享。" :
+                        (model.photoState == .restricted ? "系统限制了添加照片，仍可通过分享导出。" : "尚未允许添加照片，仍可使用分享。"))
                         .font(.footnote).foregroundStyle(.secondary)
                     Spacer(minLength:4)
                     if model.photoState == .denied { Button("去设置") { if let url=URL(string:UIApplication.openSettingsURLString) { UIApplication.shared.open(url) } }.font(.footnote) }
@@ -206,7 +236,8 @@ struct CollageWorkspaceView:View {
             } else {
                 HStack(spacing: 12) { saveButton; shareButton.frame(maxWidth: 125) }
             }
-            Text(model.shareFeedback ?? (model.photoState == .saved ? "已保存到相册" : "确认内容完整后，保存这张图片"))
+            Text(model.shareFeedback ?? (model.photoState == .saved ? "已保存到相册" :
+                (isLivePhoto ? "此处显示封面，保存后可在「照片」长按播放。" : "确认内容完整后，保存这张图片")))
                 .font(.caption).foregroundStyle(model.shareFeedback == nil && model.photoState == .saved ? Color.green : Color.secondary)
         }.padding(.horizontal,20).padding(.vertical,14).background(.bar)
     }
@@ -222,7 +253,7 @@ struct CollageWorkspaceView:View {
         }.buttonStyle(PrimaryActionStyle()).disabled(model.operationLocked || model.result == nil || model.photoState == .saved)
     }
     private var shareButton: some View {
-        Button { model.shareImage() } label:{Label("分享",systemImage:"square.and.arrow.up")}
+        Button { model.shareImage() } label:{Label(isLivePhoto ? "分享封面" : "分享",systemImage:"square.and.arrow.up")}
             .buttonStyle(PrimaryActionStyle(secondary:true)).disabled(model.operationLocked || model.result == nil)
     }
     private var saveLabel:String {
@@ -232,22 +263,50 @@ struct CollageWorkspaceView:View {
         case .saved:return "已保存"
         case .unknown:return "检查后再保存"
         case .failed:return "重试保存"
-        default:return "保存到相册"
+        default:return isLivePhoto ? "保存实况照片" : "保存到相册"
         }
     }
-    private var optionsSheet:some View {
+}
+
+private struct CollageExportOptionsSheet: View {
+    @ObservedObject var model: PrototypeModel
+    @State var selection: CollageOutputFormat
+    @Environment(\.dismiss) private var dismiss
+    let apply: (CollageOutputFormat) -> Void
+
+    var body: some View {
         NavigationStack {
             Form {
-                Section("图片格式") {
-                    Picker("格式",selection:$format) { Text("PNG · 文字更清晰").tag(ImageFormat.png);Text("JPEG · 适合照片").tag(ImageFormat.jpeg) }
-                        .pickerStyle(.inline).labelsHidden()
+                Section("导出格式") {
+                    Picker("格式",selection:$selection) {
+                        Text("PNG · 文字更清晰").tag(CollageOutputFormat.png)
+                        Text("JPEG · 适合照片").tag(CollageOutputFormat.jpeg)
+                        if model.hasLivePhotoSources {
+                            Text("实况照片 · 同时播放").tag(CollageOutputFormat.livePhoto)
+                        }
+                    }.pickerStyle(.inline).labelsHidden()
+                    if selection == .livePhoto {
+                        Text("实况素材在各自区域同时播放，普通照片保持静止。实况成品静音，可在系统「照片」播放。")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
                 }
                 if let result=model.result {
-                    Section("当前图片") { LabeledContent("尺寸",value:"\(result.size.width) × \(result.size.height) 像素");LabeledContent("文件大小",value:ByteCountFormatter.string(fromByteCount:Int64(result.sizeBytes),countStyle:.file)) }
+                    Section("当前作品") {
+                        LabeledContent("尺寸",value:"\(result.size.width) × \(result.size.height) 像素")
+                        LabeledContent("文件大小",value:ByteCountFormatter.string(
+                            fromByteCount: Int64(result.sizeBytes + (result.livePhotoVideo?.sizeBytes ?? 0)), countStyle: .file))
+                    }
                 }
-                Section { Button("应用并生成") { outputOptions=false;openGenerated=true;model.applyExportFormat(format) }.disabled(!model.canEdit) }
             }.navigationTitle("导出选项").navigationBarTitleDisplayMode(.inline)
-                .toolbar { ToolbarItem(placement:.cancellationAction) { Button("关闭") { outputOptions=false } } }
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("应用并生成") { apply(selection) }.disabled(!model.canGenerateCollage)
+                    }
+                }
         }.presentationDetents([.medium,.large])
+            .onChange(of: model.hasLivePhotoSources) { _, hasLivePhoto in
+                if !hasLivePhoto && selection == .livePhoto { selection = .jpeg }
+            }
     }
 }

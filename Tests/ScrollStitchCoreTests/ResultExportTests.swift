@@ -8,6 +8,7 @@ private actor FakePhotoWriter: PhotoLibraryWriting {
     let requested: PhotoAuthorization
     var requests=0, writes=0
     var writtenDigest: String?
+    var writtenMovieDigest: String?
     var pause=false
     var continuation: CheckedContinuation<Void,Never>?
     init(_ permission: PhotoAuthorization = .authorized, requested: PhotoAuthorization = .authorized, pause: Bool = false) {
@@ -15,31 +16,72 @@ private actor FakePhotoWriter: PhotoLibraryWriting {
     }
     func authorization() -> PhotoAuthorization { permission }
     func requestAddOnly() -> PhotoAuthorization { requests+=1; permission=requested; return requested }
-    func write(fileURL: URL) async throws {
+    func write(fileURL: URL, pairedVideoURL: URL?) async throws {
         writes+=1; writtenDigest=try TaskStore.digest(url:fileURL)
+        writtenMovieDigest = try pairedVideoURL.map { try TaskStore.digest(url: $0) }
         if pause { await withCheckedContinuation { continuation=$0 } }
     }
     func resume() { continuation?.resume(); continuation=nil }
     func counts() -> (Int,Int,String?) { (requests,writes,writtenDigest) }
+    func movieDigest() -> String? { writtenMovieDigest }
 }
 
 final class ResultExportTests: XCTestCase {
-    private func fixture(fault: (@Sendable (StoreFaultPoint) throws -> Void)? = nil) throws -> (TaskStore,ResultManifest) {
+    private func fixture(movie: Data? = nil, fault: (@Sendable (StoreFaultPoint) throws -> Void)? = nil) throws -> (TaskStore,ResultManifest) {
         let root=FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
         addTeardownBlock { try? FileManager.default.removeItem(at:root) }
         let store=try TaskStore(root:root,fault:fault), task=try store.createCollage()
-        let url=try store.taskDirectory(task.taskID).appendingPathComponent("exports/output.png")
+        let directory = try store.taskDirectory(task.taskID)
+        let format = movie == nil ? "png" : "jpeg"
+        let path = try AssetPath("exports/output." + format)
+        let url = try path.resolved(in: directory)
         let ctx=try XCTUnwrap(CGContext(data:nil,width:20,height:30,bitsPerComponent:8,bytesPerRow:80,
                                       space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue))
         ctx.setFillColor(CGColor(red:0.2,green:0.7,blue:0.5,alpha:1)); ctx.fill(CGRect(x:0,y:0,width:20,height:30))
-        let writer=try XCTUnwrap(CGImageDestinationCreateWithURL(url as CFURL,"public.png" as CFString,1,nil))
+        let writer=try XCTUnwrap(CGImageDestinationCreateWithURL(url as CFURL,("public." + format) as CFString,1,nil))
         CGImageDestinationAddImage(writer,try XCTUnwrap(ctx.makeImage()),nil)
         XCTAssertTrue(CGImageDestinationFinalize(writer))
         let data=try Data(contentsOf:url)
+        let paired = try movie.map { data in
+            let path = try AssetPath("exports/first.mov")
+            try data.write(to: path.resolved(in: directory))
+            return LivePhotoVideo(path: path, sizeBytes: data.count, sha256: TaskStore.digest(data: data))
+        }
         let result=try ResultManifest(taskID:task.taskID,revision:0,selectionFingerprint:TaskStore.digest(data:Data("selection".utf8)),
-            path:AssetPath("exports/output.png"),format:"png",size:PixelSize(width:20,height:30),sizeBytes:data.count,sha256:TaskStore.digest(data:data))
+            path:path,format:format,size:PixelSize(width:20,height:30),sizeBytes:data.count,sha256:TaskStore.digest(data:data),
+            livePhotoVideo: paired)
         try store.publishResult(result)
         return (store,result)
+    }
+
+    @MainActor func testLivePhotoWritesBothFilesAndRerenderDoesNotClearUnconfirmedWrite() async throws {
+        let input = Data("first movie".utf8)
+        let (store, result) = try fixture(movie: input) { point in
+            if point == .beforePhotoSaveCompletion { throw ScrollStitchError.storageFailure }
+        }
+        let writer = FakePhotoWriter()
+        let controller = PhotoExportController(writer: writer)
+        await controller.save(store: store, result: result)
+        XCTAssertEqual(controller.state, .unknown)
+        let videoDigest = await writer.movieDigest()
+        XCTAssertEqual(videoDigest, TaskStore.digest(data: input))
+        let initialCounts = await writer.counts()
+        XCTAssertEqual(initialCounts.1, 1)
+        XCTAssertEqual(initialCounts.2, result.sha256)
+
+        let secondMovie = Data("new encoder bytes".utf8)
+        let path = try AssetPath("exports/second.mov")
+        try secondMovie.write(to: path.resolved(in: store.taskDirectory(result.taskID)))
+        let rerender = ResultManifest(taskID: result.taskID, revision: result.revision,
+            selectionFingerprint: result.selectionFingerprint, path: result.path, format: result.format,
+            size: result.size, sizeBytes: result.sizeBytes, sha256: result.sha256,
+            livePhotoVideo: LivePhotoVideo(path: path, sizeBytes: secondMovie.count, sha256: TaskStore.digest(data: secondMovie)))
+        XCTAssertEqual(rerender.id, result.id)
+        try store.publishResult(rerender)
+        await controller.save(store: store, result: rerender)
+        XCTAssertEqual(controller.state, .unknown)
+        let finalCounts = await writer.counts()
+        XCTAssertEqual(finalCounts.1, 1)
     }
     func testAutomaticExpiryPreservesUnknownPhotosRecordAndResult() throws {
         let (store, result) = try fixture()

@@ -14,11 +14,15 @@ struct PhotoKitWriter: PhotoLibraryWriting {
     }
     func authorization() async -> PhotoAuthorization { Self.map(PHPhotoLibrary.authorizationStatus(for:.addOnly)) }
     func requestAddOnly() async -> PhotoAuthorization { Self.map(await PHPhotoLibrary.requestAuthorization(for:.addOnly)) }
-    func write(fileURL: URL) async throws {
+    func write(fileURL: URL, pairedVideoURL: URL?) async throws {
         try await PHPhotoLibrary.shared().performChanges {
             let options=PHAssetResourceCreationOptions()
             options.shouldMoveFile=false
-            PHAssetCreationRequest.forAsset().addResource(with:.photo,fileURL:fileURL,options:options)
+            let request = PHAssetCreationRequest.forAsset()
+            request.addResource(with: .photo, fileURL: fileURL, options: options)
+            if let pairedVideoURL {
+                request.addResource(with: .pairedVideo, fileURL: pairedVideoURL, options: options)
+            }
         }
     }
 }

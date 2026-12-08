@@ -15,6 +15,7 @@ public struct ExportArtifact: Sendable {
     public let sizeBytes: Int
     public let sha256: String
     public let format: ImageFormat
+    public var livePhotoVideo: LivePhotoVideo? = nil
 }
 public enum ImageDecoder {
     public static func normalized(_ url: URL, maxDimension: Int? = nil) throws -> CGImage {
@@ -113,7 +114,7 @@ public enum ImageRenderer {
                 sizeBytes:count,sha256:try TaskStore.digest(url:destination),format:format)
         }
     }
-    private static func croppedImage(_ url: URL, size: PixelSize, crop: PixelCrop, outputWidth: Int) throws -> CGImage {
+    static func croppedImage(_ url: URL, size: PixelSize, crop: PixelCrop, outputWidth: Int) throws -> CGImage {
         let scale = Double(outputWidth) / Double(crop.width)
         if Double(crop.height) * scale >= 1 {
             let maximum = Int(ceil(Double(max(size.width, size.height)) * scale))
@@ -137,7 +138,7 @@ public enum ImageRenderer {
         return selected
     }
 
-    private static func assertCurrent(_ plan: CompositionPlan, store: TaskStore) throws {
+    static func assertCurrent(_ plan: CompositionPlan, store: TaskStore) throws {
         guard let manifest = try store.current(), manifest.taskID == plan.taskID, manifest.kind == plan.kind,
               !manifest.pendingCleanup, !manifest.deleting else { throw ScrollStitchError.staleOperation }
         let edit = try store.editSnapshot(taskID: plan.taskID)

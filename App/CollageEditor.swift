@@ -21,6 +21,7 @@ struct CollageEditorList: View {
     let add: () -> Void
     let retry: (UUID) -> Void
     let crop: (SourceAsset) -> Void
+    let outputOptions: () -> Void
     let generate: () -> Void
     let cancel: () -> Void
 
@@ -73,10 +74,15 @@ struct CollageEditorList: View {
         .safeAreaInset(edge: .bottom) {
             VStack {
                 if model.busy { CollageWorkProgress(status: model.status, cancel: cancel) }
+                if model.hasLivePhotoSources {
+                    Button("导出选项", systemImage: "livephoto", action: outputOptions)
+                        .buttonStyle(.borderless)
+                        .frame(minHeight: 44)
+                        .disabled(!model.canGenerateCollage)
+                }
                 Button("生成拼图", action: generate)
                     .buttonStyle(PrimaryActionStyle())
-                    .disabled(!model.canEdit || (model.snapshot.edit?.assets.count ?? 0) < 2 ||
-                              (model.snapshot.edit?.unresolvedImports ?? 0) > 0)
+                    .disabled(!model.canGenerateCollage)
             }
             .padding()
             .background(.bar)
@@ -109,6 +115,10 @@ struct CollageEditorList: View {
                     } else if let asset = record.asset {
                         Text("\(asset.size.width) × \(asset.size.height) 像素\(isCropped ? " · 已裁剪" : "")")
                             .font(.caption).foregroundStyle(.secondary)
+                        if asset.livePhotoVideo != nil {
+                            Label("实况照片", systemImage: "livephoto")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
                     }
                 }
             }.accessibilityElement(children: .contain)

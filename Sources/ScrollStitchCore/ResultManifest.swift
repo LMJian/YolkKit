@@ -15,16 +15,24 @@ public struct ResultManifest: Codable, Equatable, Sendable, Identifiable {
     public let size: PixelSize
     public let sizeBytes: Int
     public let sha256: String
+    public let livePhotoVideo: LivePhotoVideo?
     public let createdAt: Date
     public var completenessNote:String? = nil
     public var id: String {
-        TaskStore.digest(data:Data(("\(taskID)|\(revision)|\(selectionFingerprint)|\(format)|\(sha256)"+(completenessNote.map{"|"+$0} ?? "")).utf8))
+        if livePhotoVideo != nil {
+            // Pairing identifiers and the encoded movie can change when the same
+            // edit is rendered again. Its Photos write still belongs to that edit.
+            return TaskStore.digest(data: Data("\(taskID)|\(revision)|\(selectionFingerprint)|live-photo".utf8))
+        }
+        return TaskStore.digest(data:Data(("\(taskID)|\(revision)|\(selectionFingerprint)|\(format)|\(sha256)"+(completenessNote.map{"|"+$0} ?? "")).utf8))
     }
     public init(taskID: UUID, revision: UInt64, selectionFingerprint: String, path: AssetPath,
-                format: String, size: PixelSize, sizeBytes: Int, sha256: String, createdAt: Date = Date()) {
+                format: String, size: PixelSize, sizeBytes: Int, sha256: String, createdAt: Date = Date(),
+                livePhotoVideo: LivePhotoVideo? = nil) {
         self.taskID=taskID; self.revision=revision; self.selectionFingerprint=selectionFingerprint
         self.path=path; self.format=format; self.size=size; self.sizeBytes=sizeBytes
         self.sha256=sha256
+        self.livePhotoVideo=livePhotoVideo
         self.createdAt=Date(timeIntervalSince1970:(createdAt.timeIntervalSince1970*1000).rounded()/1000)
     }
     public func validate() throws {
@@ -37,6 +45,10 @@ public struct ResultManifest: Codable, Equatable, Sendable, Identifiable {
               sizeBytes > 0, size.pixels <= 24_000_000,
               min(size.width,size.height)<=4096,max(size.width,size.height)<=32000 else {
             throw ResultExportError.invalidResult
+        }
+        if let livePhotoVideo {
+            guard format == "jpeg", completenessNote == nil else { throw ResultExportError.invalidResult }
+            try livePhotoVideo.validate(in: "exports")
         }
     }
 }
@@ -57,9 +69,10 @@ struct PhotoSaveLedger: Codable { var schemaVersion=1; var records: [String:Phot
 public final class ResultAccess: @unchecked Sendable {
     public let result: ResultManifest
     public let url: URL
+    public let pairedVideoURL: URL?
     let lease: FileLease
-    init(result: ResultManifest, url: URL, lease: FileLease) {
-        self.result=result; self.url=url; self.lease=lease
+    init(result: ResultManifest, url: URL, pairedVideoURL: URL?, lease: FileLease) {
+        self.result=result; self.url=url; self.pairedVideoURL=pairedVideoURL; self.lease=lease
     }
 }
 
@@ -67,7 +80,7 @@ public enum PhotoAuthorization: Sendable { case notDetermined, authorized, denie
 public protocol PhotoLibraryWriting: Sendable {
     func authorization() async -> PhotoAuthorization
     func requestAddOnly() async -> PhotoAuthorization
-    func write(fileURL: URL) async throws
+    func write(fileURL: URL, pairedVideoURL: URL?) async throws
 }
 public enum PhotoExportState: Equatable, Sendable {
     case ready, authorizing, writing, saved, denied, restricted, failed, unknown
@@ -134,7 +147,7 @@ public enum PhotoExportState: Equatable, Sendable {
             }
             let intent = try await Task.detached { try store.beginPhotoSave(access,confirmedRepeat:confirmedRepeat) }.value
             publish(.writing)
-            do { try await writer.write(fileURL:access.url) }
+            do { try await writer.write(fileURL:access.url, pairedVideoURL:access.pairedVideoURL) }
             catch {
                 do { try await Task.detached { try store.finishPhotoSave(access,operationID:intent.operationID,success:false) }.value; publish(.failed) }
                 catch { publish(.unknown) }

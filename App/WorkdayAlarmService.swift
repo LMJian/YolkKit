@@ -45,7 +45,11 @@ final class NativeWorkdayAlarmSystem: WorkdayAlarmSystem {
         let configuration = AlarmManager.AlarmConfiguration(
             schedule: .fixed(occurrence.date), attributes: attributes,
             stopIntent: StopWorkdayAlarm(id: occurrence.id))
-        _ = try await AlarmManager.shared.schedule(id: occurrence.id, configuration: configuration)
+        do {
+            _ = try await AlarmManager.shared.schedule(id: occurrence.id, configuration: configuration)
+        } catch AlarmManager.AlarmError.maximumLimitReached {
+            throw WorkdayAlarmSystemError.capacityReached
+        }
     }
     func cancel(_ id: UUID) throws { try AlarmManager.shared.cancel(id: id) }
 }

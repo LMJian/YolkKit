@@ -1,4 +1,5 @@
 import Foundation
+@preconcurrency import Photos
 import UniformTypeIdentifiers
 
 struct PickerInput: @unchecked Sendable {
@@ -34,17 +35,17 @@ final class WorkCancellation: @unchecked Sendable {
     func unregister(_ id: UUID) { lock.lock(); callbacks[id] = nil; lock.unlock() }
 }
 
-private final class ProviderRequest: @unchecked Sendable {
+private final class ProviderRequest<Value: Sendable>: @unchecked Sendable {
     private let lock = NSLock()
-    private var continuation: CheckedContinuation<SourceAsset, any Error>?
+    private var continuation: CheckedContinuation<Value, any Error>?
     private var progress: Progress?
     private var ended = false
-    init(_ continuation: CheckedContinuation<SourceAsset, any Error>) { self.continuation = continuation }
+    init(_ continuation: CheckedContinuation<Value, any Error>) { self.continuation = continuation }
     func setProgress(_ progress: Progress) {
         lock.lock(); self.progress = progress; let cancel = ended; lock.unlock()
         if cancel { progress.cancel() }
     }
-    func finish(_ result: Result<SourceAsset, any Error>) {
+    func finish(_ result: Result<Value, any Error>) {
         lock.lock(); guard !ended else { lock.unlock(); return }
         ended = true; let continuation = self.continuation; self.continuation = nil; lock.unlock()
         continuation?.resume(with: result)
@@ -58,6 +59,24 @@ private final class ProviderRequest: @unchecked Sendable {
 enum PickerLoader {
     static func ingest(_ input: PickerInput, store: TaskStore, taskID: UUID, cancellation: WorkCancellation, retaining access: ImportBatchAccess? = nil) async throws -> SourceAsset {
         try cancellation.check()
+        if input.provider.canLoadObject(ofClass: PHLivePhoto.self) {
+            let selection = try await loadLivePhoto(input, cancellation: cancellation)
+            let directory = try store.taskDirectory(taskID)
+            let stem = "temporary/live-" + UUID().uuidString
+            let image = try AssetPath(stem + ".image").resolved(in: directory)
+            let movie = try AssetPath(stem + ".mov").resolved(in: directory)
+            defer {
+                try? FileManager.default.removeItem(at: image)
+                try? FileManager.default.removeItem(at: movie)
+                withExtendedLifetime(selection) {}
+                withExtendedLifetime(access) {}
+            }
+            try await copyResource(selection.photo, to: image, maximumBytes: 64 * 1024 * 1024, cancellation: cancellation)
+            try await copyResource(selection.movie, to: movie, maximumBytes: LivePhotoVideo.maximumBytes, cancellation: cancellation)
+            try cancellation.check()
+            let still = try ImageImporter.ingest(image, store: store, taskID: taskID)
+            return try store.importLivePhotoVideo(from: movie, for: still, taskID: taskID)
+        }
         return try await withCheckedThrowingContinuation { continuation in
             let request = ProviderRequest(continuation)
             let registration = cancellation.register { request.cancel() }
@@ -80,6 +99,146 @@ enum PickerLoader {
             }
             request.setProgress(progress)
         }
+    }
+
+    private static func loadLivePhoto(_ input: PickerInput, cancellation: WorkCancellation) async throws -> PickerLivePhoto {
+        try await withCheckedThrowingContinuation { continuation in
+            let request = ProviderRequest(continuation)
+            let registration = cancellation.register { request.cancel() }
+            guard !cancellation.isCancelled else { cancellation.unregister(registration); return }
+            let progress = input.provider.loadObject(ofClass: PHLivePhoto.self as NSItemProviderReading.Type) { object, error in
+                defer { cancellation.unregister(registration) }
+                guard let photo = object as? PHLivePhoto, error == nil, let pair = PickerLivePhoto(photo) else {
+                    request.finish(.failure(ScrollStitchError.unsupportedInput))
+                    return
+                }
+                request.finish(.success(pair))
+            }
+            request.setProgress(progress)
+        }
+    }
+
+    private static func copyResource(_ resource: PHAssetResource, to url: URL, maximumBytes: Int,
+                                     cancellation: WorkCancellation) async throws {
+        try cancellation.check()
+        #if os(iOS)
+        let attributes: [FileAttributeKey: Any] = [.protectionKey: FileProtectionType.complete]
+        #else
+        let attributes: [FileAttributeKey: Any] = [:]
+        #endif
+        guard FileManager.default.createFile(atPath: url.path, contents: nil, attributes: attributes) else {
+            throw ScrollStitchError.storageFailure
+        }
+        let file = try FileHandle(forWritingTo: url)
+        try await withCheckedThrowingContinuation { continuation in
+            let copy = LiveResourceCopy(file: file, maximumBytes: maximumBytes, continuation: continuation)
+            let registration = cancellation.register { copy.stop(with: ScrollStitchError.cancelled) }
+            guard !cancellation.isCancelled else {
+                cancellation.unregister(registration)
+                copy.finish(nil)
+                return
+            }
+            let options = PHAssetResourceRequestOptions()
+            options.isNetworkAccessAllowed = true
+            let id = PHAssetResourceManager.default().requestData(for: resource, options: options,
+                dataReceivedHandler: { copy.append($0) },
+                completionHandler: { error in
+                    cancellation.unregister(registration)
+                    copy.finish(error)
+                })
+            copy.setRequestID(id)
+        }
+    }
+}
+
+private struct PickerLivePhoto: @unchecked Sendable {
+    // Keep the provider's Live Photo representation alive while copying its resources.
+    let owner: PHLivePhoto
+    let photo: PHAssetResource
+    let movie: PHAssetResource
+    init?(_ livePhoto: PHLivePhoto) {
+        let resources = PHAssetResource.assetResources(for: livePhoto)
+        let versions: [(PHAssetResourceType, PHAssetResourceType)] = [
+            (.fullSizePhoto, .fullSizePairedVideo), (.photo, .pairedVideo),
+        ]
+        for (imageType, videoType) in versions {
+            guard let image = resources.first(where: { $0.type == imageType }),
+                  let video = resources.first(where: { $0.type == videoType }) else { continue }
+            owner = livePhoto
+            photo = image
+            movie = video
+            return
+        }
+        return nil
+    }
+}
+
+private final class LiveResourceCopy: @unchecked Sendable {
+    private let lock = NSLock()
+    private let file: FileHandle
+    private let maximumBytes: Int
+    private var continuation: CheckedContinuation<Void, any Error>?
+    private var requestID: PHAssetResourceDataRequestID?
+    private var bytes = 0
+    private var failure: (any Error)?
+
+    init(file: FileHandle, maximumBytes: Int, continuation: CheckedContinuation<Void, any Error>) {
+        self.file = file
+        self.maximumBytes = maximumBytes
+        self.continuation = continuation
+    }
+
+    func setRequestID(_ id: PHAssetResourceDataRequestID) {
+        lock.lock()
+        requestID = id
+        let cancelled = failure != nil
+        lock.unlock()
+        if cancelled { PHAssetResourceManager.default().cancelDataRequest(id) }
+    }
+
+    func append(_ data: Data) {
+        lock.lock()
+        guard continuation != nil, failure == nil else { lock.unlock(); return }
+        do {
+            guard data.count <= maximumBytes - bytes else { throw ScrollStitchError.budgetExceeded }
+            try file.write(contentsOf: data)
+            bytes += data.count
+            lock.unlock()
+        } catch {
+            failure = error
+            let id = requestID
+            lock.unlock()
+            finish(error)
+            if let id { PHAssetResourceManager.default().cancelDataRequest(id) }
+        }
+    }
+
+    func stop(with error: any Error) {
+        lock.lock()
+        guard continuation != nil, failure == nil else { lock.unlock(); return }
+        failure = error
+        let id = requestID
+        lock.unlock()
+        finish(error)
+        if let id { PHAssetResourceManager.default().cancelDataRequest(id) }
+    }
+
+    func finish(_ error: (any Error)?) {
+        lock.lock()
+        let completion = continuation
+        continuation = nil
+        let storedError = failure ?? error
+        lock.unlock()
+        guard let completion else { return }
+        do {
+            defer { try? file.close() }
+            if let storedError { throw storedError }
+            try file.synchronize()
+        } catch {
+            completion.resume(throwing: error)
+            return
+        }
+        completion.resume()
     }
 }
 

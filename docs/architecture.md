@@ -30,7 +30,7 @@ App Group 下 `Library/ScrollStitch/scrolls/<session>` 为每次滚动截图保�
 
 `WorkdayAlarmService` 负责 App 生命周期和 UI；`WorkdayHolidayStore` 在内置与缓存中逐年选最高有效版本。HTTPS 下载索引及不可变年度文件，完成校验后原子替换缓存；失败保留旧版本。
 
-`WorkdayPlanner` 计算未来 90 天最近 64 个事件。`WorkdayAlarmEngine` 持久化规则和事件所有权，撤销过期配置、调用 `WorkdayAlarmSystem`、回读系统实际状态。原生实现是 `NativeWorkdayAlarmSystem`，测试使用替身。事件使用稳定 ID；停止回调标记消费并补齐未来排程。后台刷新只提供额外补齐机会。
+`WorkdayPlanner` 从当前北京时间起按日期生成候选，覆盖已验证的连续年度。缺少当前年度时，每天、自选星期及明确的单日选择沿用最多 90 天和 64 次的排程窗口。`WorkdayAlarmEngine` 撤销过期配置，分批持久化待提交事件的稳定 ID，然后按序调用 `WorkdayAlarmSystem`。原生实现遇到 AlarmKit 容量上限时停止本轮提交，保留已成功的排程，再回读系统确认实际次数和日期。停止响铃回调标记已消费的事件，打开 App、停止响铃或系统允许的后台刷新会再次核对和补排。
 
 核对前先读取系统排程，仅清理已确认不存在的历史归属，再合并新计划并检查 1024 条上限。读取失败时保留未确认归属。后续取消和补排前仍先持久化归属，操作后再次回读，支持归属达到上限后的跨日恢复。
 

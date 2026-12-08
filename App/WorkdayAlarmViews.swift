@@ -2,11 +2,17 @@ import SwiftUI
 
 private enum AlarmText {
     static func day(_ date: Date, includeYear: Bool = false) -> String {
+        formattedDay(date, format: includeYear ? "yyyy 年 M 月 d 日 EEEE" : "M 月 d 日 EEEE")
+    }
+    static func scheduleDate(_ date: Date) -> String {
+        formattedDay(date, format: "yyyy 年 M 月 d 日")
+    }
+    private static func formattedDay(_ date: Date, format: String) -> String {
         let formatter = DateFormatter()
         formatter.calendar = WorkdayClock.calendar
         formatter.timeZone = WorkdayClock.calendar.timeZone
         formatter.locale = Locale(identifier: "zh_CN")
-        formatter.dateFormat = includeYear ? "yyyy 年 M 月 d 日 EEEE" : "M 月 d 日 EEEE"
+        formatter.dateFormat = format
         return formatter.string(from: date)
     }
     static func time(_ date: Date) -> String {
@@ -95,7 +101,7 @@ struct WorkdayAlarmHome: View {
                             .font(.subheadline.weight(.medium))
                         Text("响铃由系统闹钟执行。静音与专注模式下可提醒；所有时间固定为北京时间，出国旅行时也不会改为当地时间。")
                         Text("请勿隐藏皮蛋或为它单独设置 Face ID／密码锁；Apple 提示此类 App 的闹钟可能无法响铃。")
-                        Text("最多预排未来 90 天内最近的 64 次；打开皮蛋或关闭闹钟时补齐。若长期不使用，请在已排程日期结束前打开检查。后台刷新不保证执行。")
+                        Text("皮蛋会按年度安排和系统可用容量提前排程。请在已排程日期结束前打开皮蛋检查。后台刷新不保证执行。")
                     }.font(.caption).foregroundStyle(.secondary).padding(.horizontal, 2)
                 }.padding(20)
             }
@@ -160,12 +166,25 @@ struct WorkdayAlarmHome: View {
                 Text(model.rules.contains(where: \.enabled) ? "还没有确认成功的系统闹钟，请查看下方提示。" : "按工作日设一次，把调休交给皮蛋。")
                     .font(.subheadline).foregroundStyle(.secondary)
             }
-            if let report = model.report, let last = report.confirmed.last {
+            if let report = model.report, !report.confirmed.isEmpty || report.capacityReached {
                 Divider()
-                Text("已确认 \(report.confirmed.count) 次 · 最远 \(AlarmText.day(last.date))")
-                    .font(.caption).foregroundStyle(.secondary)
-                if report.unconfirmedCount > 0 {
+                if let last = report.confirmed.last {
+                    Text("系统已排 \(report.confirmed.count) 次，当前排到 \(AlarmText.scheduleDate(last.date))")
+                        .font(.caption).foregroundStyle(.secondary)
+                        .accessibilityIdentifier("alarm.schedule.coverage")
+                }
+                if report.capacityReached {
+                    Text("系统暂时排不下更多闹钟。").font(.caption).foregroundStyle(.secondary)
+                } else if report.unconfirmedCount > 0 {
                     Text("还有 \(report.unconfirmedCount) 次未确认排程").font(.caption).foregroundStyle(.orange)
+                }
+                if report.earlierUnconfirmedCount > 0 {
+                    Text("这之前还有 \(report.earlierUnconfirmedCount) 次待补排。")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                if report.unconfirmedCount > 0 || model.rules.contains(where: { $0.enabled && $0.mode != .once }) {
+                    Text("后续会滚动补排，打开皮蛋或停止响铃时会再次尝试。")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
             }
         }

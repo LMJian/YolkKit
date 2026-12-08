@@ -64,18 +64,41 @@ public enum CaptureEndReason: String, Codable, Sendable {
 public enum WidthMode: String, Codable, Sendable { case standard, original }
 public enum CanvasBackground: String, Codable, Sendable { case white, black }
 
+public struct LivePhotoVideo: Codable, Equatable, Sendable {
+    public static let maximumBytes = 32 * 1024 * 1024
+    public let path: AssetPath
+    public let sizeBytes: Int
+    public let sha256: String
+
+    public init(path: AssetPath, sizeBytes: Int, sha256: String) {
+        self.path = path
+        self.sizeBytes = sizeBytes
+        self.sha256 = sha256
+    }
+
+    func validate(in folder: String) throws {
+        guard path.value.hasPrefix(folder + "/"), path.value.split(separator: "/").count == 2,
+              path.value.hasSuffix(".mov"), (1...Self.maximumBytes).contains(sizeBytes),
+              sha256.count == 64, sha256.allSatisfy(\.isHexDigit) else {
+            throw ScrollStitchError.corruptData
+        }
+    }
+}
+
 public struct SourceAsset: Codable, Equatable, Sendable, Identifiable {
     public let id: UUID
     public let path: AssetPath
     public let size: PixelSize
     public let sha256: String
-    public init(id: UUID = UUID(), path: AssetPath, size: PixelSize, sha256: String) {
-        self.id = id; self.path = path; self.size = size; self.sha256 = sha256
+    public let livePhotoVideo: LivePhotoVideo?
+    public init(id: UUID = UUID(), path: AssetPath, size: PixelSize, sha256: String, livePhotoVideo: LivePhotoVideo? = nil) {
+        self.id = id; self.path = path; self.size = size; self.sha256 = sha256; self.livePhotoVideo = livePhotoVideo
     }
     public func validate() throws {
         guard sha256.count == 64, sha256.allSatisfy({ $0.isHexDigit }), path.value.hasPrefix("assets/") else {
             throw ScrollStitchError.corruptData
         }
+        try livePhotoVideo?.validate(in: "assets")
     }
 }
 

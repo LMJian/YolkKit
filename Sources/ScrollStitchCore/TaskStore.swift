@@ -132,6 +132,14 @@ public final class TaskStore: @unchecked Sendable {
         try verify(asset, taskID: taskID)
         return try asset.path.resolved(in: taskDirectory(taskID))
     }
+    public func verifiedMovieURL(_ movie: LivePhotoVideo, taskID: UUID) throws -> URL {
+        let url = try movie.path.resolved(in: taskDirectory(taskID))
+        let bytes = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize
+        guard bytes == movie.sizeBytes, try Self.digest(url: url) == movie.sha256 else {
+            throw ScrollStitchError.corruptData
+        }
+        return url
+    }
     public func appendFrame(taskID: UUID, owner: FileLease, png: Data, size: PixelSize,
                             pts: Double, orientation: Int = 1, now: Date = Date()) throws -> FrameRecord {
         try appendEncodedFrame(taskID: taskID, owner: owner, data: png, size: size, pts: pts,
@@ -315,7 +323,9 @@ public final class TaskStore: @unchecked Sendable {
             for asset in value.assets { try verify(asset,taskID:taskID) }
             return try transaction {
                 guard try readEdit(taskID).revision==value.revision else { throw ScrollStitchError.revisionConflict }
-                let referenced=Set((value.assets+(value.undo?.payload.assets ?? [])).map { $0.path.value })
+                let referenced = Set((value.assets + (value.undo?.payload.assets ?? [])).flatMap { asset in
+                    [asset.path.value, asset.livePhotoVideo?.path.value].compactMap { $0 }
+                })
                 let directory=try taskDirectory(taskID)
                 for folder in ["assets","temporary"] {
                     for item in try FileManager.default.contentsOfDirectory(at:directory.appendingPathComponent(folder),includingPropertiesForKeys:nil) {
@@ -387,7 +397,10 @@ public final class TaskStore: @unchecked Sendable {
     }
     public func completeImportItem(taskID: UUID, batchID: UUID, itemID: UUID,
                                    asset: SourceAsset? = nil, issue: ImportIssue? = nil) throws -> EditSnapshot {
-        if let asset { try verify(asset,taskID:taskID) }
+        if let asset {
+            try verify(asset, taskID: taskID)
+            if let movie = asset.livePhotoVideo { _ = try verifiedMovieURL(movie, taskID: taskID) }
+        }
         return try transaction {
             let old=try readEdit(taskID)
             guard let batch=old.activeImport, batch.id==batchID, batch.itemIDs.contains(itemID),
@@ -426,6 +439,24 @@ public final class TaskStore: @unchecked Sendable {
                 try FileManager.default.moveItem(at: temporary, to: destination)
                 return SourceAsset(id: id, path: path, size: size, sha256: digest)
             } catch { try? FileManager.default.removeItem(at: temporary); throw error }
+        }
+    }
+    /// The picker has finished writing this temporary file in the same task directory.
+    public func importLivePhotoVideo(from source: URL, for asset: SourceAsset, taskID: UUID) throws -> SourceAsset {
+        try transaction {
+            let manifest = try requireCurrent(taskID)
+            let directory = try taskDirectory(taskID)
+            let expected = try AssetPath("temporary/" + source.lastPathComponent).resolved(in: directory)
+            guard manifest.kind == .collage, !manifest.pendingCleanup, asset.livePhotoVideo == nil,
+                  expected.standardizedFileURL == source.standardizedFileURL else { throw ScrollStitchError.staleOperation }
+            let bytes = try source.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+            guard (1...LivePhotoVideo.maximumBytes).contains(bytes) else { throw ScrollStitchError.budgetExceeded }
+            try Self.protect(source)
+            let path = try AssetPath("assets/" + asset.id.uuidString + ".mov")
+            let digest = try Self.digest(url: source)
+            try FileManager.default.moveItem(at: source, to: path.resolved(in: directory))
+            return SourceAsset(id: asset.id, path: asset.path, size: asset.size, sha256: asset.sha256,
+                               livePhotoVideo: LivePhotoVideo(path: path, sizeBytes: bytes, sha256: digest))
         }
     }
     public func acquireShareLease(taskID: UUID) throws -> FileLease {
@@ -487,13 +518,13 @@ public final class TaskStore: @unchecked Sendable {
         guard allowPendingCleanup || !manifest.pendingCleanup else { throw ScrollStitchError.staleOperation }
         if manifest.kind == .capture {
             let capture=try captureSnapshotUnlocked(taskID:result.taskID,verifyFiles:false)
-            guard capture.sequence == result.revision,
+            guard result.livePhotoVideo == nil, capture.sequence == result.revision,
                   capture.phase == .ended || capture.phase == .interrupted else { throw ScrollStitchError.staleOperation }
         } else {
             guard try readEdit(result.taskID).revision == result.revision else { throw ScrollStitchError.staleOperation }
         }
     }
-    private func verifyResultFile(_ result: ResultManifest) throws -> URL {
+    private func verifyResultFile(_ result: ResultManifest) throws -> (image: URL, video: URL?) {
         let url=try result.path.resolved(in:taskDirectory(result.taskID))
         let attrs=try FileManager.default.attributesOfItem(atPath:url.path)
         guard (attrs[.size] as? NSNumber)?.intValue == result.sizeBytes,
@@ -504,7 +535,8 @@ public final class TaskStore: @unchecked Sendable {
               let props=CGImageSourceCopyPropertiesAtIndex(source,0,nil) as? [CFString:Any],
               props[kCGImagePropertyPixelWidth] as? Int == result.size.width,
               props[kCGImagePropertyPixelHeight] as? Int == result.size.height else { throw ResultExportError.invalidResult }
-        return url
+        let video = try result.livePhotoVideo.map { try verifiedMovieURL($0, taskID: result.taskID) }
+        return (url, video)
     }
     public func publishResult(_ result: ResultManifest) throws {
         let lease=try acquireShareLease(taskID:result.taskID)
@@ -565,7 +597,8 @@ public final class TaskStore: @unchecked Sendable {
                 let result=try publishedResult(taskID:taskID,resultID:resultID)
                 guard result.taskID == taskID, result.id == resultID else { throw ScrollStitchError.staleOperation }
                 try assertResultRevision(result)
-                return try ResultAccess(result:result,url:verifyResultFile(result),lease:lease)
+                let files = try verifyResultFile(result)
+                return ResultAccess(result: result, url: files.image, pairedVideoURL: files.video, lease: lease)
             }
         }
     }

@@ -3,6 +3,12 @@ import UIKit
 import Darwin
 
 typealias PrototypeSnapshot = WorkspaceSnapshot
+enum CollageOutputFormat: String, Hashable, Sendable {
+    case png, jpeg, livePhoto
+
+    var stillFormat: ImageFormat? { ImageFormat(rawValue: rawValue) }
+}
+
 struct AnalysisResult: Sendable {
     let decision: LayoutDecision?
     let diagnostics: String
@@ -57,12 +63,18 @@ enum PrototypeResult: Sendable {
     @Published var needsAdjustment=false
     @Published var shareFeedback: String?
     private var shareFeedbackSessionID: UUID?
-    private var generationFormat: ImageFormat?
-    var isGenerating: Bool { generationFormat != nil || (busy && status == "正在生成图片…") }
+    private var generationFormat: CollageOutputFormat?
+    var hasLivePhotoSources: Bool {
+        snapshot.edit?.assets.contains { $0.livePhotoVideo != nil } == true
+    }
     private let photoController=PhotoExportController(writer:PhotoKitWriter())
     var operationLocked: Bool { busy || preparingExport || photoController.inFlight || imageShare != nil || diagnostic != nil }
     var canEdit: Bool {
         !operationLocked && snapshot.manifest?.pendingCleanup == false && snapshot.edit?.activeImport == nil
+    }
+    var canGenerateCollage: Bool {
+        guard canEdit, let edit = snapshot.edit else { return false }
+        return edit.assets.count >= 2 && edit.unresolvedImports == 0
     }
     @Published var analysis = ""
     @Published var metrics = ""
@@ -196,7 +208,8 @@ enum PrototypeResult: Sendable {
             self.result=loaded.result
             preview=loaded.image.map { UIImage(cgImage:$0) }
             if let r=loaded.result, let store, let directory=try? store.taskDirectory(r.taskID), let url=try? r.path.resolved(in:directory) {
-                artifact=ExportArtifact(taskID:r.taskID,revision:r.revision,url:url,size:r.size,sizeBytes:r.sizeBytes,sha256:r.sha256,format:r.format == "png" ? .png : .jpeg)
+                artifact=ExportArtifact(taskID:r.taskID,revision:r.revision,url:url,size:r.size,sizeBytes:r.sizeBytes,
+                    sha256:r.sha256,format:r.format == "png" ? .png : .jpeg,livePhotoVideo:r.livePhotoVideo)
             }
             photoController.restore(loaded.record,unreadable:loaded.unreadableSave)
             status = loaded.result == nil ? "内容已保留，可以继续制作" : "上次的图片已恢复"
@@ -237,7 +250,8 @@ enum PrototypeResult: Sendable {
             artifact = result.artifact; self.result=result.result; preview = UIImage(cgImage:result.preview)
             photoController.restore(result.photoRecord,unreadable:result.unreadableSave)
             metrics = String(format:"生成 %.2f 秒 · 文件 %.2f MiB\n进程生命周期最大 RSS %.1f MiB（不是单次峰值）", result.elapsed,
-                Double(result.artifact.sizeBytes)/1_048_576, Double(result.maximumResidentBytes)/1_048_576)
+                Double(result.artifact.sizeBytes + (result.artifact.livePhotoVideo?.sizeBytes ?? 0))/1_048_576,
+                Double(result.maximumResidentBytes)/1_048_576)
             status = "本地结果已生成并重新解码校验"
         case .cleared(let removed):
             clearOutput(); status = removed ? "本地任务已清理" : "任务仍被采集或处理占用，已登记延后清理。"
@@ -336,12 +350,11 @@ enum PrototypeResult: Sendable {
         preview=nil
         loadThumbnails()
     }
-    func generate(format:ImageFormat) {
-        guard canEdit,snapshot.manifest?.kind == .collage else {return}
+    func generate(format: CollageOutputFormat) {
+        guard canEdit,snapshot.manifest?.kind == .collage, format != .livePhoto || hasLivePhotoSources else {return}
         generationFormat=format;needsAdjustment=false;analyze()
     }
-    func applyExportFormat(_ format:ImageFormat) {generate(format:format)}
-    func confirmDownscale(format: ImageFormat) {
+    func confirmDownscale(format: CollageOutputFormat) {
         guard canEdit,let plan=downscale else { return }
         proposal=plan;downscale=nil;generationFormat=nil;render(format:format)
     }
@@ -363,14 +376,22 @@ enum PrototypeResult: Sendable {
         }
     }
     func acceptDownscale() { guard canEdit else { return }; proposal = downscale; downscale = nil; status = "已确认缩小，可生成完整预览" }
-    func render(format: ImageFormat) {
+    private func render(format: CollageOutputFormat) {
         guard canEdit, let store, let plan = proposal else { return }
         preview=nil; artifact=nil
         let fingerprint=selectionFingerprint
-        launch("正在生成图片…") { flag in
+        launch(format == .livePhoto ? "正在合成实况照片…" : "正在生成图片…") { flag in
             try store.recordInteraction(taskID:plan.taskID)
             let start = ProcessInfo.processInfo.systemUptime
-            let artifact = try ImageRenderer.render(plan,store:store,format:format,cancelled: { flag.isCancelled })
+            let artifact: ExportArtifact
+            if let stillFormat = format.stillFormat {
+                artifact = try ImageRenderer.render(plan, store: store, format: stillFormat, cancelled: { flag.isCancelled })
+            } else {
+                artifact = try await LivePhotoRenderer.render(plan, store: store, cancelled: { flag.isCancelled }) { frame, count in
+                    flag.updateProgress("正在合成实况照片 \(frame) / \(count)…")
+                }
+            }
+            try flag.check()
             let descriptor=try Self.resultDescriptor(artifact,fingerprint:fingerprint)
             try store.publishResult(descriptor)
             let access=try store.openResult(taskID:descriptor.taskID,resultID:descriptor.id)
@@ -394,7 +415,7 @@ enum PrototypeResult: Sendable {
     nonisolated private static func resultDescriptor(_ artifact: ExportArtifact, fingerprint: String) throws -> ResultManifest {
         try ResultManifest(taskID:artifact.taskID,revision:artifact.revision,selectionFingerprint:fingerprint,
             path:AssetPath("exports/"+artifact.url.lastPathComponent),format:artifact.format.rawValue,
-            size:artifact.size,sizeBytes:artifact.sizeBytes,sha256:artifact.sha256)
+            size:artifact.size,sizeBytes:artifact.sizeBytes,sha256:artifact.sha256,livePhotoVideo:artifact.livePhotoVideo)
     }
     func restoreResult() {
         guard let store, let task=snapshot.manifest, !operationLocked else { return }

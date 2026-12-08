@@ -3,7 +3,9 @@ import XCTest
 
 private let annualRoot = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
     .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Resources/Holidays")
-private func annualBytes() throws -> Data { try Data(contentsOf: annualRoot.appendingPathComponent("2026.v1.json")) }
+private func annualBytes(year: Int = 2026) throws -> Data {
+    try Data(contentsOf: annualRoot.appendingPathComponent("\(year).v1.json"))
+}
 private func date(_ key: String, _ hour: Int = 0, _ minute: Int = 0) -> Date {
     WorkdayClock.parse(key, hour: hour, minute: minute)!
 }
@@ -113,9 +115,21 @@ final class WorkdayCalendarTests: XCTestCase {
         let next = try HolidayDataset.decode(Data(contentsOf: annualRoot.appendingPathComponent("2027.v1.json")))
         let plan = try WorkdayPlanner.plan(rules: [.init()], datasets: [2026: current, 2027: next], now: date("2026-12-30"))
         let days = Set(plan.occurrences.map(\.day))
+        XCTAssertEqual(plan.occurrences.last?.day, "2027-12-31")
+        XCTAssertGreaterThan(plan.occurrences.count, 64)
         XCTAssertTrue(plan.missingYears.isEmpty)
         XCTAssertTrue(days.isSuperset(of: ["2026-12-31", "2027-01-04", "2027-01-31", "2027-02-14"]))
         XCTAssertTrue(days.isDisjoint(with: ["2027-01-01", "2027-02-05", "2027-02-13"]))
+    }
+
+    func testAnnualCoverageDoesNotJumpAcrossAMissingYear() throws {
+        let current = try HolidayDataset.decode(annualBytes())
+        let later = HolidayDataset(year: 2028, revision: 1, source: current.source, overrides: [])
+        let plan = try WorkdayPlanner.plan(rules: [.init()], datasets: [2026: current, 2028: later],
+                                           now: date("2026-01-01"))
+        XCTAssertEqual(plan.occurrences.last?.day, "2026-12-31")
+        XCTAssertEqual(plan.missingYears, [2027])
+        XCTAssertFalse(plan.budgetReached)
     }
 
     func testDateParsingAndBeijingTimeAreStrict() {
@@ -273,6 +287,7 @@ private final class TestAlarmSystem: WorkdayAlarmSystem {
     var answer: WorkdayAlarmAuthorization = .authorized
     var stored: [UUID: WorkdaySystemAlarm] = [:]
     var scheduleCalls = 0, requests = 0, cancelCalls = 0, readCalls = 0
+    var attempted: [WorkdayAlarmOccurrence] = []
     var capacity = 1000
     var failCancel = false, failRead = false, throwAfterWrite = false
     var beforeAuthorization: (() throws -> Void)?
@@ -293,7 +308,8 @@ private final class TestAlarmSystem: WorkdayAlarmSystem {
     func schedule(_ occurrence: WorkdayAlarmOccurrence) async throws {
         try beforeSchedule?()
         scheduleCalls += 1
-        guard stored.count < capacity else { throw WorkdayError.scheduling("capacity") }
+        attempted.append(occurrence)
+        guard stored.count < capacity else { throw WorkdayAlarmSystemError.capacityReached }
         stored[occurrence.id] = WorkdaySystemAlarm(id: occurrence.id)
         if throwAfterWrite { throw WorkdayError.scheduling("uncertain write") }
     }
@@ -306,22 +322,23 @@ private final class TestAlarmSystem: WorkdayAlarmSystem {
 
 @MainActor
 final class WorkdayEngineTests: XCTestCase {
-    private func saturatedEngine(file: URL, system: TestAlarmSystem) async throws -> WorkdayAlarmEngine {
-        system.failRead = true
-        let engine = try WorkdayAlarmEngine(file: file, system: system)
+    private func saturatedEngine(file: URL, system: TestAlarmSystem) throws -> WorkdayAlarmEngine {
+        var state = WorkdayAlarmEngine.State()
         var rule = WorkdayAlarmRule(hour: 9, mode: .everyday)
         for revision in 0..<16 {
             rule.label = "名称 \(revision)"
-            _ = try await engine.reconcile(rules: [rule], datasets: [:], now: date("2026-11-20"))
+            state.owned += try WorkdayPlanner.plan(rules: [rule], datasets: [:], now: date("2026-11-20")).occurrences
         }
-        XCTAssertEqual(engine.state.owned.count, 1024)
-        return engine
+        state.rules = [rule]
+        XCTAssertEqual(state.owned.count, 1024)
+        try WorkdayPersistence.write(state, to: file)
+        return try WorkdayAlarmEngine(file: file, system: system)
     }
 
     func testFullJournalRecoversAcrossDayAndRestartWithoutDuplicateSchedules() async throws {
         let root = try temporaryRoot(); defer { try? FileManager.default.removeItem(at: root) }
         let file = root.appendingPathComponent("state"), system = TestAlarmSystem()
-        let engine = try await saturatedEngine(file: file, system: system)
+        let engine = try saturatedEngine(file: file, system: system)
         let peakBytes = try Data(contentsOf: file).count
         let tomorrow = date("2026-11-21")
         let desired = try WorkdayPlanner.plan(rules: engine.state.rules, datasets: [:], now: tomorrow).occurrences
@@ -377,14 +394,16 @@ final class WorkdayEngineTests: XCTestCase {
     func testFullJournalPreservesUnconfirmedOwnershipWhenSystemStillCannotBeRead() async throws {
         let root = try temporaryRoot(); defer { try? FileManager.default.removeItem(at: root) }
         let file = root.appendingPathComponent("state"), system = TestAlarmSystem()
-        _ = try await saturatedEngine(file: file, system: system)
+        _ = try saturatedEngine(file: file, system: system)
+        system.failRead = true
         let saved = try Data(contentsOf: file)
         let restored = try WorkdayAlarmEngine(file: file, system: system)
-        do {
-            _ = try await restored.reconcile(datasets: [:], now: date("2026-11-21"))
-            XCTFail("An unreadable system must not evict unconfirmed ownership to make room")
-        } catch { XCTAssertTrue(error is WorkdayError) }
-        XCTAssertEqual(try Data(contentsOf: file), saved)
+        let report = try await restored.reconcile(datasets: [:], now: date("2026-11-21"))
+        XCTAssertTrue(report.confirmed.isEmpty)
+        XCTAssertFalse(report.issues.isEmpty)
+        let prior = try JSONDecoder().decode(WorkdayAlarmEngine.State.self, from: saved)
+        let persisted = try WorkdayAlarmEngine(file: file, system: system)
+        XCTAssertEqual(persisted.state.owned, prior.owned)
         XCTAssertEqual(restored.state.owned.count, 1024)
         XCTAssertEqual(system.scheduleCalls, 0)
         XCTAssertEqual(system.cancelCalls, 0)
@@ -393,17 +412,25 @@ final class WorkdayEngineTests: XCTestCase {
     func testFullJournalDoesNotEvictOwnershipThatIsStillPresentInSystem() async throws {
         let root = try temporaryRoot(); defer { try? FileManager.default.removeItem(at: root) }
         let file = root.appendingPathComponent("state"), system = TestAlarmSystem()
-        let engine = try await saturatedEngine(file: file, system: system)
-        for occurrence in engine.state.owned { system.stored[occurrence.id] = WorkdaySystemAlarm(id: occurrence.id) }
-        system.failRead = false
+        let rules = (7...14).map { WorkdayAlarmRule(hour: $0) }
+        let datasets = [2026: try HolidayDataset.decode(annualBytes())]
+        let now = date("2026-01-01")
+        let plan = try WorkdayPlanner.plan(rules: rules, datasets: datasets, now: now)
+        let confirmed = Array(plan.occurrences.prefix(1024))
+        var state = WorkdayAlarmEngine.State()
+        state.rules = rules
+        state.owned = confirmed
+        try WorkdayPersistence.write(state, to: file)
+        let engine = try WorkdayAlarmEngine(file: file, system: system)
+        for occurrence in confirmed { system.stored[occurrence.id] = WorkdaySystemAlarm(id: occurrence.id) }
         let readsBefore = system.readCalls
-        let saved = try Data(contentsOf: file)
-        do {
-            _ = try await engine.reconcile(datasets: [:], now: date("2026-11-21"))
-            XCTFail("Live ownership must continue to count toward the journal limit")
-        } catch { XCTAssertTrue(error is WorkdayError) }
-        XCTAssertEqual(system.readCalls - readsBefore, 1)
-        XCTAssertEqual(try Data(contentsOf: file), saved)
+        let report = try await engine.reconcile(datasets: datasets, now: now)
+        XCTAssertEqual(report.confirmed, confirmed)
+        XCTAssertGreaterThan(report.unconfirmedCount, 0)
+        XCTAssertFalse(report.issues.isEmpty)
+        XCTAssertFalse(report.capacityReached)
+        XCTAssertEqual(system.readCalls - readsBefore, 2)
+        XCTAssertEqual(engine.state.owned, confirmed)
         XCTAssertEqual(system.stored.count, 1024)
         XCTAssertEqual(system.scheduleCalls, 0)
         XCTAssertEqual(system.cancelCalls, 0)
@@ -507,11 +534,96 @@ final class WorkdayEngineTests: XCTestCase {
         let result = try await engine.reconcile(rules: [.init(mode: .everyday)], datasets: [:], now: date("2026-10-21"))
         XCTAssertEqual(result.confirmed.map(\.day), ["2026-10-21","2026-10-22","2026-10-23"])
         XCTAssertEqual(result.unconfirmedCount, 61)
-        XCTAssertFalse(result.issues.isEmpty)
+        XCTAssertTrue(result.capacityReached)
+        XCTAssertTrue(result.issues.isEmpty)
         system.capacity = 100
         let recovered = try await engine.reconcile(datasets: [:], now: date("2026-10-21"))
         XCTAssertEqual(recovered.confirmed.count, 64)
         XCTAssertEqual(Set(recovered.confirmed.map(\.id)).count, system.stored.count)
+    }
+
+    func testAnnualCapacityKeepsSystemAlarmsAndRollsForwardAfterStop() async throws {
+        let root = try temporaryRoot(); defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("state"), system = TestAlarmSystem()
+        let datasets = [2026: try HolidayDataset.decode(annualBytes()),
+                        2027: try HolidayDataset.decode(annualBytes(year: 2027))]
+        let now = date("2026-12-07", 23, 58)
+        system.capacity = 59
+        let engine = try WorkdayAlarmEngine(file: file, system: system)
+        let first = try await engine.reconcile(rules: [.init(hour: 9, minute: 0)], datasets: datasets, now: now)
+        XCTAssertEqual(first.confirmed.count, 59)
+        XCTAssertEqual(first.confirmed.last?.day, "2027-03-05")
+        XCTAssertEqual(system.attempted.last?.day, "2027-03-08")
+        XCTAssertEqual(system.scheduleCalls, 60)
+        XCTAssertEqual(engine.state.owned, first.confirmed)
+        XCTAssertTrue(first.capacityReached)
+        XCTAssertTrue(first.issues.isEmpty)
+
+        let restarted = try WorkdayAlarmEngine(file: file, system: system)
+        let stopped = try XCTUnwrap(first.confirmed.first)
+        system.stored[stopped.id] = nil
+        try restarted.markCompleted(stopped.id)
+        let rolled = try await restarted.reconcile(datasets: datasets, now: date("2026-12-08", 9, 1))
+        XCTAssertEqual(rolled.confirmed.count, 59)
+        XCTAssertEqual(rolled.confirmed.dropLast(), first.confirmed.dropFirst())
+        XCTAssertEqual(rolled.confirmed.last?.day, "2027-03-08")
+        XCTAssertEqual(system.scheduleCalls, 62)
+        XCTAssertEqual(system.cancelCalls, 0)
+
+        system.capacity = 1000
+        let full = try await restarted.reconcile(datasets: datasets, now: date("2026-12-08", 9, 1))
+        XCTAssertEqual(full.confirmed.last?.day, "2027-12-31")
+        XCTAssertEqual(full.unconfirmedCount, 0)
+        XCTAssertFalse(full.capacityReached)
+        XCTAssertEqual(Set(full.confirmed.map(\.id)), Set(system.stored.keys))
+        XCTAssertEqual(system.cancelCalls, 0)
+    }
+
+    func testCapacityDoesNotHideAnEarlierUnconfirmedAlarm() async throws {
+        let root = try temporaryRoot(); defer { try? FileManager.default.removeItem(at: root) }
+        let system = TestAlarmSystem()
+        system.capacity = 2
+        let engine = try WorkdayAlarmEngine(file: root.appendingPathComponent("state"), system: system)
+        let datasets = [2026: try HolidayDataset.decode(annualBytes())]
+        let now = date("2026-12-08")
+        let workday = WorkdayAlarmRule(hour: 9, minute: 0)
+        let old = try await engine.reconcile(rules: [workday], datasets: datasets, now: now)
+        let once = WorkdayAlarmRule(hour: 8, minute: 0, mode: .once).preparedForSave(previous: nil, now: now)
+        let refreshed = try await engine.reconcile(rules: [workday, once], datasets: datasets, now: now)
+        XCTAssertEqual(refreshed.confirmed, old.confirmed)
+        XCTAssertEqual(refreshed.earlierUnconfirmedCount, 1)
+        XCTAssertEqual(system.attempted.last?.ruleID, once.id)
+        XCTAssertEqual(system.cancelCalls, 0)
+    }
+
+    func testAnnualBatchSurvivesUncertainWriteAndFailedReadback() async throws {
+        let root = try temporaryRoot(); defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("state"), system = TestAlarmSystem()
+        let datasets = [2026: try HolidayDataset.decode(annualBytes())]
+        let now = date("2026-01-01")
+        let engine = try WorkdayAlarmEngine(file: file, system: system)
+        system.beforeSchedule = {
+            if system.scheduleCalls == 64 {
+                let saved = try WorkdayAlarmEngine(file: file, system: system)
+                XCTAssertEqual(saved.state.owned.count, 128)
+                system.throwAfterWrite = true
+                system.failRead = true
+            }
+        }
+        let first = try await engine.reconcile(rules: [.init()], datasets: datasets, now: now)
+        XCTAssertTrue(first.confirmed.isEmpty)
+        XCTAssertFalse(first.issues.isEmpty)
+        XCTAssertEqual(system.stored.count, 65)
+
+        system.failRead = false
+        system.throwAfterWrite = false
+        system.beforeSchedule = nil
+        let restarted = try WorkdayAlarmEngine(file: file, system: system)
+        let recovered = try await restarted.reconcile(datasets: datasets, now: now)
+        XCTAssertEqual(recovered.confirmed.last?.day, "2026-12-31")
+        XCTAssertEqual(system.scheduleCalls, recovered.confirmed.count)
+        XCTAssertEqual(Set(recovered.confirmed.map(\.id)), Set(system.stored.keys))
+        XCTAssertEqual(recovered.unconfirmedCount, 0)
     }
     func testUncertainWriteIsReadBackAndNotDuplicatedOnRetry() async throws {
         let root = try temporaryRoot(); defer { try? FileManager.default.removeItem(at: root) }
@@ -570,6 +682,30 @@ final class WorkdayEngineTests: XCTestCase {
         try await engine.reconcile(rules: [rule], datasets: [:], now: date("2026-10-21", 7, 31))
         XCTAssertNil(system.stored[ringing])
     }
+    func testAnnualRefreshKeepsDueSystemAlarmUntilItStopsOrItsRuleChanges() async throws {
+        let root = try temporaryRoot(); defer { try? FileManager.default.removeItem(at: root) }
+        let system = TestAlarmSystem()
+        system.capacity = 2
+        let engine = try WorkdayAlarmEngine(file: root.appendingPathComponent("state"), system: system)
+        let datasets = [2026: try HolidayDataset.decode(annualBytes())]
+        let rule = WorkdayAlarmRule(hour: 9, minute: 0)
+        let initial = try await engine.reconcile(rules: [rule], datasets: datasets, now: date("2026-12-08"))
+        let due = try XCTUnwrap(initial.confirmed.first)
+
+        let atFireTime = try await engine.reconcile(datasets: datasets, now: due.date)
+        XCTAssertNotNil(system.stored[due.id], "A refresh at fire time must leave the scheduled alarm for the daemon")
+        XCTAssertEqual(system.cancelCalls, 0)
+        XCTAssertTrue(atFireTime.capacityReached)
+        XCTAssertFalse(atFireTime.confirmed.contains(due))
+
+        var changed = rule
+        changed.exceptions[due.day] = false
+        let edited = try await engine.reconcile(rules: [changed], datasets: datasets, now: due.date)
+        XCTAssertNil(system.stored[due.id], "An explicit change must still cancel that occurrence")
+        XCTAssertEqual(system.cancelCalls, 1)
+        XCTAssertEqual(edited.confirmed.count, 2)
+    }
+
     func testStopCallbackReplenishesAndDoesNotRescheduleConsumedAlarm() async throws {
         let root = try temporaryRoot(); defer { try? FileManager.default.removeItem(at: root) }
         let system = TestAlarmSystem()

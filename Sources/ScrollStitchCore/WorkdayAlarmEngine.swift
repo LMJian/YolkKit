@@ -1,6 +1,7 @@
 import Foundation
 
 public enum WorkdayAlarmAuthorization: Sendable { case notDetermined, authorized, denied }
+public enum WorkdayAlarmSystemError: Error, Sendable { case capacityReached }
 
 public struct WorkdaySystemAlarm: Sendable {
     public let id: UUID
@@ -21,6 +22,9 @@ public protocol WorkdayAlarmSystem {
 /// between schedule and readback can therefore be reconciled without duplicates.
 @MainActor
 public final class WorkdayAlarmEngine {
+    private static let ownershipLimit = 1024
+    private static let scheduleBatchSize = 64
+
     public struct State: Codable, Sendable {
         public var schemaVersion = 1
         public var rules: [WorkdayAlarmRule] = []
@@ -34,6 +38,8 @@ public final class WorkdayAlarmEngine {
         public let missingYears: Set<Int>
         public let issues: [String]
         public let unconfirmedCount: Int
+        public let earlierUnconfirmedCount: Int
+        public let capacityReached: Bool
         public let obsoleteCount: Int
         public let checkedAt: Date
     }
@@ -50,7 +56,7 @@ public final class WorkdayAlarmEngine {
             let raw = try Data(contentsOf: file)
             guard raw.count < 2 * 1024 * 1024 else { throw WorkdayError.scheduling("闹钟设置文件过大，未覆盖原文件。") }
             state = try JSONDecoder().decode(State.self, from: raw)
-            guard state.schemaVersion == 1, state.rules.count <= 8, state.owned.count <= 1024,
+            guard state.schemaVersion == 1, state.rules.count <= 8, state.owned.count <= Self.ownershipLimit,
                   Set(state.rules.map(\.id)).count == state.rules.count,
                   Set(state.owned.map(\.id)).count == state.owned.count else {
                 throw WorkdayError.scheduling("闹钟设置无法读取，原文件已保留。")
@@ -80,6 +86,25 @@ public final class WorkdayAlarmEngine {
         return occurrence.ruleID == rule.id && occurrence.date == rule.oneTimeFireDate
     }
 
+    private func matchesDueOccurrence(_ occurrence: WorkdayAlarmOccurrence, rule: WorkdayAlarmRule,
+                                      datasets: [Int: HolidayDataset], now: Date) -> Bool {
+        guard occurrence.date <= now else { return false }
+        if rule.mode == .once { return matchesOneTime(occurrence, rule: rule) }
+        guard WorkdayClock.parse(occurrence.day, hour: rule.hour, minute: rule.minute) == occurrence.date else {
+            return false
+        }
+        let choice = WorkdayPlanner.decision(day: occurrence.date, rule: rule, datasets: datasets)
+        return choice.shouldRing == true &&
+            WorkdayAlarmOccurrence(rule: rule, date: occurrence.date, reason: choice.reason).id == occurrence.id
+    }
+
+    private func reserveBatch(_ pending: ArraySlice<WorkdayAlarmOccurrence>,
+                              in next: inout State) -> ArraySlice<WorkdayAlarmOccurrence> {
+        let batch = pending.prefix(min(Self.scheduleBatchSize, Self.ownershipLimit - next.owned.count))
+        next.owned.append(contentsOf: batch)
+        return batch
+    }
+
     @discardableResult
     public func reconcile(rules: [WorkdayAlarmRule]? = nil, datasets: [Int: HolidayDataset],
                           now: Date = Date(), requestPermission: Bool = false) async throws -> Report {
@@ -92,10 +117,8 @@ public final class WorkdayAlarmEngine {
         var issues = [String](), actual = [WorkdaySystemAlarm]()
         var initialRead = Result { try system.alarms() }
         var authorization = system.authorization
-        var needsAuthorization = requestPermission && authorization == .notDetermined &&
-            plan.occurrences.contains { !state.completed.contains($0.id) }
-        if case .failure = initialRead, needsAuthorization {
-            needsAuthorization = false
+        if requestPermission && authorization == .notDetermined &&
+            plan.occurrences.contains(where: { !state.completed.contains($0.id) }) {
             let completedBeforeRequest = state.completed
             do {
                 authorization = try await system.requestAuthorization()
@@ -119,21 +142,24 @@ public final class WorkdayAlarmEngine {
         }
 
         let enabledRules = Dictionary(uniqueKeysWithValues: rules.filter(\.enabled).map { ($0.id, $0) })
-        let desired = plan.occurrences.filter { enabledRules[$0.ruleID] != nil && !state.completed.contains($0.id) }
+        let eligible = plan.occurrences.filter { enabledRules[$0.ruleID] != nil }
+        let desired = eligible.filter { !state.completed.contains($0.id) }
+        let eligibleIDs = Set(eligible.map(\.id))
         let desiredIDs = Set(desired.map(\.id))
         let oldOwned = Dictionary(uniqueKeysWithValues: state.owned.map { ($0.id, $0) })
 
-        // Make room only for ownership the system has confirmed absent. This
-        // read must precede the limit so a full journal can recover across days.
         let actualIDs = Set(actual.map(\.id))
-        var journal = initialReadSucceeded ? oldOwned.filter { actualIDs.contains($0.key) } : oldOwned
+        let canSchedule = initialReadSucceeded && authorization == .authorized
+        var pending = canSchedule ? desired.filter { !actualIDs.contains($0.id) }[...] : ArraySlice()
         var next = state
         next.rules = rules
-        for item in desired { journal[item.id] = item }
-        guard journal.count <= 1024 else {
-            throw WorkdayError.scheduling("有过多系统状态尚未确认，请先重试核对，再修改闹钟。")
+        if canSchedule {
+            next.owned.removeAll { !actualIDs.contains($0.id) &&
+                !(state.completed.contains($0.id) && eligibleIDs.contains($0.id)) }
         }
-        next.owned = Array(journal.values)
+        // Record each batch durably before attempting its writes. A full year
+        // of candidates must not exhaust the journal before any system calls.
+        var batch = reserveBatch(pending, in: &next)
         try WorkdayPersistence.write(next, to: file); state = next
 
         let retained = Set(actual.filter {
@@ -141,13 +167,12 @@ public final class WorkdayAlarmEngine {
                   let rule = enabledRules[occurrence.ruleID] else { return false }
             // AlarmKit removes a one-shot alarm after it alerts and stops. A
             // still-present due alarm may be just about to start alerting.
-            return $0.ringing || (occurrence.date <= now && matchesOneTime(occurrence, rule: rule))
+            return $0.ringing || matchesDueOccurrence(occurrence, rule: rule, datasets: datasets, now: now)
         }.map(\.id))
-        let ownedIDs = Set(journal.keys)
-        var cancelled = Set<UUID>(), cancelFailed = false
-        for alarm in actual where ownedIDs.contains(alarm.id) && !desiredIDs.contains(alarm.id)
+        var cancelFailed = false
+        for alarm in actual where canSchedule && oldOwned[alarm.id] != nil && !desiredIDs.contains(alarm.id)
             && !retained.contains(alarm.id) {
-            do { try system.cancel(alarm.id); cancelled.insert(alarm.id) }
+            do { try system.cancel(alarm.id) }
             catch {
                 cancelFailed = true
                 issues.append("有旧闹钟未能取消，请重试：\(error.localizedDescription)")
@@ -155,20 +180,36 @@ public final class WorkdayAlarmEngine {
             }
         }
 
-        if needsAuthorization {
-            do { authorization = try await system.requestAuthorization() }
-            catch { issues.append(error.localizedDescription) }
-        }
         if !desired.isEmpty && authorization != .authorized {
             issues.append(WorkdayError.permissionDenied.localizedDescription)
         }
         // Failed reads/cancellations must not be followed by blind duplicate writes.
-        if initialReadSucceeded && !cancelFailed && authorization == .authorized {
-            let existing = Set(actual.map(\.id)).subtracting(cancelled)
-            for item in desired where !existing.contains(item.id) && !state.completed.contains(item.id) {
-                do { try await system.schedule(item) }
+        var capacityReached = false
+        if canSchedule && !cancelFailed {
+            scheduleBatches: while !pending.isEmpty && !Task.isCancelled {
+                guard !batch.isEmpty else {
+                    issues.append("本机闹钟记录已满。系统已排的闹钟会保留，有空位时会继续补排。")
+                    break
+                }
+                for item in batch where !state.completed.contains(item.id) {
+                    guard !Task.isCancelled else { break scheduleBatches }
+                    do { try await system.schedule(item) }
+                    catch WorkdayAlarmSystemError.capacityReached {
+                        capacityReached = true
+                        break scheduleBatches
+                    } catch {
+                        issues.append("部分闹钟尚未排程，请重试：\(error.localizedDescription)")
+                        break scheduleBatches
+                    }
+                }
+                pending = pending.dropFirst(batch.count)
+                guard !pending.isEmpty, !Task.isCancelled else { break }
+                var prepared = state
+                batch = reserveBatch(pending, in: &prepared)
+                guard !batch.isEmpty else { continue }
+                do { try WorkdayPersistence.write(prepared, to: file); state = prepared }
                 catch {
-                    issues.append("部分闹钟尚未排程，请重试：\(error.localizedDescription)")
+                    issues.append("暂时无法保存补排进度：\(error.localizedDescription)")
                     break
                 }
             }
@@ -181,28 +222,36 @@ public final class WorkdayAlarmEngine {
             finalReadSucceeded = true
         } catch { issues.append("系统状态回读失败，请重新检查：\(error.localizedDescription)") }
 
-        if finalReadSucceeded {
-            // Preserve failed/uncertain writes, but prune entries verified absent.
+        authorization = system.authorization
+        let journal = Dictionary(uniqueKeysWithValues: state.owned.map { ($0.id, $0) })
+        if finalReadSucceeded && authorization == .authorized {
+            // The readback distinguishes an uncertain write from a confirmed
+            // absence. Keep a consumed future ID until it leaves the plan.
             var clean = state
             for index in clean.rules.indices {
                 let rule = clean.rules[index]
                 guard rule.enabled, let fire = rule.oneTimeFireDate else { continue }
-                if authorization == .authorized && fire <= now && !actual.contains(where: {
+                if fire <= now && !actual.contains(where: {
                     matchesOneTime(journal[$0.id], rule: rule)
                 }) {
                     clean.rules[index].enabled = false
                 }
             }
-            clean.owned = journal.values.filter { desiredIDs.contains($0.id) || confirmedIDs.contains($0.id) }
+            clean.owned = clean.owned.filter { confirmedIDs.contains($0.id) ||
+                (clean.completed.contains($0.id) && eligibleIDs.contains($0.id)) }
             clean.completed = clean.completed.intersection(Set(clean.owned.map(\.id)))
             do { try WorkdayPersistence.write(clean, to: file); state = clean }
             catch { issues.append("排程已执行，但状态保存失败：\(error.localizedDescription)") }
         }
-        let confirmed = authorization == .authorized
-            ? desired.filter { confirmedIDs.contains($0.id) && !state.completed.contains($0.id) } : []
-        let obsolete = confirmedIDs.intersection(ownedIDs).subtracting(desiredIDs).subtracting(retained).count
+        let outstanding = desired.filter { !state.completed.contains($0.id) }
+        let confirmed = authorization == .authorized ? outstanding.filter { confirmedIDs.contains($0.id) } : []
+        let earlierUnconfirmed = confirmed.last.map { last in
+            outstanding.filter { $0.date < last.date && !confirmedIDs.contains($0.id) }.count
+        } ?? 0
+        let obsolete = confirmedIDs.intersection(oldOwned.keys).subtracting(desiredIDs).subtracting(retained).count
         let value = Report(confirmed: confirmed, missingYears: plan.missingYears, issues: issues,
-                           unconfirmedCount: desired.count - confirmed.count, obsoleteCount: obsolete, checkedAt: now)
+                           unconfirmedCount: outstanding.count - confirmed.count, earlierUnconfirmedCount: earlierUnconfirmed,
+                           capacityReached: capacityReached, obsoleteCount: obsolete, checkedAt: now)
         report = value
         return value
     }

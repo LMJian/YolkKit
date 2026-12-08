@@ -273,18 +273,34 @@ public enum WorkdayPlanner {
                 throw WorkdayError.scheduling("同一时间已有启用的闹钟，请调整时间。")
             }
         }
+        let calendar = WorkdayClock.calendar
+        let start = calendar.startOfDay(for: now)
+        var firstMissingYear = calendar.component(.year, from: start)
+        while datasets[firstMissingYear] != nil { firstMissingYear += 1 }
+        let coverageEnd = calendar.date(from: DateComponents(year: firstMissingYear, month: 1, day: 1))!
+        let coveredDays = max(0, calendar.dateComponents([.day], from: start, to: coverageEnd).day!)
         var result = [WorkdayAlarmOccurrence](), missing = Set<Int>()
-        for offset in 0..<horizon {
+        if rules.contains(where: { $0.enabled && $0.mode == .workdays }),
+           datasets.keys.contains(where: { $0 > firstMissingYear }) {
+            missing.insert(firstMissingYear)
+        }
+        let enabled = rules.filter(\.enabled)
+        guard !enabled.isEmpty else { return Plan(occurrences: [], missingYears: [], budgetReached: false) }
+        for offset in 0..<max(horizon, coveredDays) {
             let day = WorkdayClock.day(offset, after: now)
-            for rule in rules where rule.enabled {
-                let fire = WorkdayClock.parse(WorkdayClock.key(day), hour: rule.hour, minute: rule.minute)!
-                guard fire > now else { continue }
-                let selected = decision(day: day, rule: rule, datasets: datasets)
-                if selected.shouldRing == nil { missing.insert(WorkdayClock.calendar.component(.year, from: day)) }
+            let key = WorkdayClock.key(day)
+            let verified = offset < coveredDays ? datasets : [:]
+            for rule in enabled {
+                guard let fire = WorkdayClock.parse(key, hour: rule.hour, minute: rule.minute), fire > now else { continue }
+                let selected = decision(day: day, rule: rule, datasets: verified)
+                if selected.shouldRing == nil { missing.insert(calendar.component(.year, from: day)) }
                 if selected.shouldRing == true { result.append(.init(rule: rule, date: fire, reason: selected.reason)) }
             }
         }
         result.sort { $0.date == $1.date ? $0.id.uuidString < $1.id.uuidString : $0.date < $1.date }
+        if coveredDays > 0 {
+            return Plan(occurrences: result, missingYears: missing, budgetReached: false)
+        }
         return Plan(occurrences: Array(result.prefix(budget)), missingYears: missing, budgetReached: result.count > budget)
     }
 }
