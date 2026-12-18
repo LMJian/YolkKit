@@ -91,8 +91,12 @@ struct CollageWorkspaceView:View {
                         Button("继续制作") { path.append(.editor) }.buttonStyle(PrimaryActionStyle(secondary:true))
                         Text("最后一次操作 24 小时后，本机草稿可能自动清理。要长期保留，请保存到照片或分享存档。")
                             .font(.footnote).foregroundStyle(.secondary)
-                        Button("清除本次素材",role:.destructive) {confirmClear=true}.disabled(model.operationLocked)
-                        Button("导出诊断信息") { model.exportDiagnostics() }.disabled(model.operationLocked)
+                        Button(role: .destructive) { confirmClear = true } label: {
+                            Text("清除本次素材").minimumTapTarget()
+                        }.disabled(model.operationLocked)
+                        Button { model.exportDiagnostics() } label: {
+                            Text("导出诊断信息").minimumTapTarget()
+                        }.disabled(model.operationLocked)
                     }.padding(20).background(.background,in:RoundedRectangle(cornerRadius:22))
                 } else {
                     Button("选择图片") {picker=CollagePickerRequest()}.buttonStyle(PrimaryActionStyle()).disabled(!model.storeReady || model.operationLocked)
@@ -178,8 +182,8 @@ struct CollageWorkspaceView:View {
         .onAppear { if model.preview == nil { model.restoreResult() } }
     }
     private var exportHeader: some View {
-        let options = Button("导出选项", action: showOutputOptions)
-            .font(.subheadline).frame(minHeight: 44).disabled(model.operationLocked)
+        let options = Button(action: showOutputOptions) { Text("导出选项").minimumTapTarget() }
+            .font(.subheadline).disabled(model.operationLocked)
         let summary = Text(exportSummary).font(.caption).foregroundStyle(.secondary)
         return Group {
             if dynamicTypeSize.isAccessibilitySize {
@@ -229,7 +233,9 @@ struct CollageWorkspaceView:View {
                         (model.photoState == .restricted ? "系统限制了添加照片，仍可通过分享导出。" : "尚未允许添加照片，仍可使用分享。"))
                         .font(.footnote).foregroundStyle(.secondary)
                     Spacer(minLength:4)
-                    if model.photoState == .denied { Button("去设置") { if let url=URL(string:UIApplication.openSettingsURLString) { UIApplication.shared.open(url) } }.font(.footnote) }
+                    if model.photoState == .denied, let url = URL(string: UIApplication.openSettingsURLString) {
+                        Link(destination: url) { Text("去设置").font(.footnote).minimumTapTarget() }
+                    }
                 }
             } else if model.photoState == .unknown {
                 Text("上次保存结果待确认，请先查看相册。皮蛋不会自动重复保存。").font(.footnote).foregroundStyle(.secondary)

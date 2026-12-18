@@ -1,6 +1,13 @@
 import SwiftUI
 import UIKit
 
+extension View {
+    /// Apply inside the button or link label so padding is part of its hit area.
+    func minimumTapTarget() -> some View {
+        frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+    }
+}
+
 struct PrimaryActionStyle: ButtonStyle {
     var secondary=false
     @Environment(\.isEnabled) private var enabled

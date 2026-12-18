@@ -9,7 +9,7 @@ struct CollageWorkProgress: View {
             ProgressView()
             Text(status)
             Spacer()
-            Button("取消", action: cancel)
+            Button(action: cancel) { Text("取消").minimumTapTarget() }
         }
         .padding()
     }
@@ -75,9 +75,8 @@ struct CollageEditorList: View {
             VStack {
                 if model.busy { CollageWorkProgress(status: model.status, cancel: cancel) }
                 if model.hasLivePhotoSources {
-                    Button("导出选项", systemImage: "livephoto", action: outputOptions)
+                    Button(action: outputOptions) { Label("导出选项", systemImage: "livephoto").minimumTapTarget() }
                         .buttonStyle(.borderless)
-                        .frame(minHeight: 44)
                         .disabled(!model.canGenerateCollage)
                 }
                 Button("生成拼图", action: generate)
@@ -90,12 +89,12 @@ struct CollageEditorList: View {
         .onAppear { model.prepareEditor() }
     }
     private func addButton(_ edit: EditSnapshot) -> some View {
-        Button(action:add) { Label("添加图片",systemImage:"plus") }.frame(minHeight:44)
+        Button(action:add) { Label("添加图片",systemImage:"plus").minimumTapTarget() }
             .disabled(!model.canEdit || edit.imports.count>=20)
     }
     private func undoButton(_ edit: EditSnapshot) -> some View {
-        Button(action:model.undoCollageEdit) { Label("撤销",systemImage:"arrow.uturn.backward") }
-            .frame(minHeight:44).disabled(!model.canEdit || edit.undo == nil)
+        Button(action:model.undoCollageEdit) { Label("撤销",systemImage:"arrow.uturn.backward").minimumTapTarget() }
+            .disabled(!model.canEdit || edit.undo == nil)
             .accessibilityHint(edit.undo.map { "撤销上次\($0.label)" } ?? "没有可撤销的操作")
     }
     private func row(_ record:ImportRecord,index:Int,total:Int,isCropped:Bool) -> some View {
@@ -133,19 +132,19 @@ struct CollageEditorList: View {
     }
     @ViewBuilder private func imageAction(_ record:ImportRecord,index:Int) -> some View {
         if let asset=record.asset {
-            Button("裁剪",systemImage:"crop") { crop(asset) }.frame(minHeight:44)
+            Button { crop(asset) } label: { Label("裁剪", systemImage:"crop").minimumTapTarget() }
                 .accessibilityLabel("裁剪图片 \(index + 1)")
         } else {
-            Button("重新选择") { retry(record.id) }.frame(minHeight:44)
+            Button { retry(record.id) } label: { Text("重新选择").minimumTapTarget() }
                 .accessibilityLabel("重新选择图片 \(index + 1)")
         }
     }
     private func moveButtons(_ record:ImportRecord,index:Int,total:Int) -> some View {
         HStack(spacing:12) {
-            Button("上移") { model.moveImport(record.id,offset:-1) }.disabled(index==0)
-                .accessibilityLabel("上移图片 \(index+1)").frame(minHeight:44)
-            Button("下移") { model.moveImport(record.id,offset:1) }.disabled(index==total-1)
-                .accessibilityLabel("下移图片 \(index+1)").frame(minHeight:44)
+            Button { model.moveImport(record.id,offset:-1) } label: { Text("上移").minimumTapTarget() }
+                .disabled(index==0).accessibilityLabel("上移图片 \(index+1)")
+            Button { model.moveImport(record.id,offset:1) } label: { Text("下移").minimumTapTarget() }
+                .disabled(index==total-1).accessibilityLabel("下移图片 \(index+1)")
         }
     }
     private func removeButton(_ record:ImportRecord,index:Int) -> some View {
@@ -178,7 +177,8 @@ struct CollageCropEditor: View {
                         }.frame(height:440)
                     } else if model.busy { ProgressView("正在打开图片…").frame(maxWidth:.infinity,minHeight:300) }
                     else { Button("重新载入图片") { model.loadCollagePreview(asset) }.frame(maxWidth:.infinity,minHeight:300) }
-                    Button("恢复原图范围") { draft=CollageInsets() }.frame(minHeight:44).disabled(!model.canEdit)
+                    Button { draft=CollageInsets() } label: { Text("恢复原图范围").minimumTapTarget() }
+                        .disabled(!model.canEdit)
                     DisclosureGroup("精细调整") {
                         cropSlider("上边界",edge:"top",value:draft.top,maximum:asset.size.height-draft.bottom-1)
                         cropSlider("下边界",edge:"bottom",value:draft.bottom,maximum:asset.size.height-draft.top-1)

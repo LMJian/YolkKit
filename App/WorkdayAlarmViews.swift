@@ -110,7 +110,7 @@ struct WorkdayAlarmHome: View {
             .appHelp()
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    Button { editing = WorkdayAlarmRule() } label: { Image(systemName: "plus") }
+                    Button { editing = WorkdayAlarmRule() } label: { Image(systemName: "plus").minimumTapTarget() }
                         .accessibilityLabel("添加闹钟").accessibilityIdentifier("alarm.create")
                         .disabled(!model.loaded || model.busy || model.rules.count >= 8)
                 }
@@ -142,10 +142,11 @@ struct WorkdayAlarmHome: View {
     }
 
     @ViewBuilder private var recoveryActions: some View {
-        Button("重新检查") { Task { await model.refresh(requestPermission: true) } }
-            .disabled(model.busy).frame(minHeight: 44)
+        Button { Task { await model.refresh(requestPermission: true) } } label: {
+            Text("重新检查").minimumTapTarget()
+        }.disabled(model.busy)
         if model.authorization == .denied, let url = URL(string: UIApplication.openSettingsURLString) {
-            Link("前往系统设置", destination: url).frame(minHeight: 44)
+            Link(destination: url) { Text("前往系统设置").minimumTapTarget() }
         }
     }
     private var hero: some View {
@@ -227,12 +228,12 @@ struct WorkdayAlarmHome: View {
             HStack {
                 if rule.mode != .once {
                     NavigationLink { WorkdayAlarmPreview(model: model, ruleID: rule.id) } label: {
-                        Text("未来安排").frame(minHeight: 44).contentShape(Rectangle())
+                        Text("未来安排").minimumTapTarget()
                     }
                 }
                 Spacer()
                 Button(role: .destructive) { deleting = rule } label: {
-                    Text("删除").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                    Text("删除").minimumTapTarget()
                 }.disabled(model.busy)
             }.font(.body.weight(.semibold))
         }.padding(20).background(.background, in: RoundedRectangle(cornerRadius: 22))

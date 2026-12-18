@@ -47,7 +47,7 @@ struct ScrollCaptureHome:View {
                             Text("从这里开启共享后，请返回要截取的 App 再滚动。")
                                 .font(.footnote).foregroundStyle(.secondary)
                         } else if capture.session?.phase == .choosing {
-                            Button("重新打开共享面板") { Task { await capture.toggle() } }
+                            Button { Task { await capture.toggle() } } label: { Text("重新打开共享面板").minimumTapTarget() }
                         }
                     }.padding(20).background(.background,in:RoundedRectangle(cornerRadius:24))
                     if let message=capture.errorMessage {
@@ -100,7 +100,7 @@ struct ScrollCaptureHome:View {
                 Text("保存结果待确认，请先查看「照片」。皮蛋会保留素材，避免重复写入。")
             default:
                 Text(work.message ?? "处理未完成，原始素材已保留。")
-                Button("重试自动处理") { Task { await capture.retry(work) } }
+                Button { Task { await capture.retry(work) } } label: { Text("重试自动处理").minimumTapTarget() }
             }
         }
         .padding(16).frame(maxWidth: .infinity, alignment: .leading)
@@ -120,15 +120,15 @@ struct CapturePhotoRecovery: View {
             switch authorization {
             case .notDetermined:
                 Text("允许添加照片后即可保存，长图已保留。")
-                Button("授权并保存", action: retry).frame(minHeight: 44)
+                Button(action: retry) { Text("授权并保存").minimumTapTarget() }
             case .authorized:
                 Text("可以重新保存，长图已保留。")
-                Button("重试保存", action: retry).frame(minHeight: 44)
+                Button(action: retry) { Text("重试保存").minimumTapTarget() }
             case .denied:
                 Text("尚未允许添加照片，长图已保留。请在系统设置中开启权限。")
-                Button("打开系统设置") {
+                Button {
                     if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
-                }.frame(minHeight: 44)
+                } label: { Text("打开系统设置").minimumTapTarget() }
             case .restricted:
                 Text("系统限制了添加照片，长图已保留。限制解除后可以回来保存。")
             case nil:
