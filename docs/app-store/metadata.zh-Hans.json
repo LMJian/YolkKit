@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
-  "status": "local_branding_candidate",
+  "status": "released",
   "edition": "appStore",
-  "version": "1.0.0",
-  "build": "1",
+  "version": "1.1.0",
+  "build": "2",
   "displayName": "皮蛋",
   "subtitle": "滚动长截图、多图拼接与调休闹钟",
   "primaryLanguage": "zh-Hans",
@@ -30,7 +30,7 @@
     "marketing": "https://lmjian.github.io/apps/scrollstitch/"
   },
   "publicURLStatus": "published_and_verified",
-  "appNameAvailability": "not_checked_for_new_name",
+  "appNameAvailability": "published_in_china",
   "reviewContact": {
     "name": "李明健",
     "email": "limingjian.yy@gmail.com",

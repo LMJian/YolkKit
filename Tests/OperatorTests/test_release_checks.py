@@ -14,8 +14,24 @@ ROOT = Path(__file__).resolve().parents[2]
 spec = importlib.util.spec_from_file_location('release_check', ROOT / 'scripts/check_release.py')
 release = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(release)
+native_spec = importlib.util.spec_from_file_location('native_check', ROOT / 'scripts/check_native_package.py')
+native = importlib.util.module_from_spec(native_spec)
+native_spec.loader.exec_module(native)
 
 class ReleaseChecksTests(unittest.TestCase):
+    def testControlIdentifierMustMatchExpectedChildOfApp(self):
+        parent = 'dev.example.app'
+        default = parent + '.controls'
+        custom = parent + '.widgets.scroll'
+        native.check_controls_id(parent, default)
+        native.check_controls_id(parent, custom, custom)
+        for actual, expected in [(custom, None), (default, custom), (default, ''),
+                                 (parent, parent), (parent + '.', parent + '.'),
+                                 ('dev.example.application.controls', 'dev.example.application.controls'),
+                                 ('dev.other.controls', 'dev.other.controls')]:
+            with self.subTest(actual=actual, expected=expected), self.assertRaisesRegex(ValueError, 'control extension'):
+                native.check_controls_id(parent, actual, expected)
+
     def signing_bundle(self, directory):
         app = Path(directory) / 'ScrollStitchStore.app'
         extension = app / 'PlugIns/ScrollControls.appex'
@@ -67,14 +83,15 @@ class ReleaseChecksTests(unittest.TestCase):
     def resource_tree(self, destination):
         for folder in ('App', 'Sources', 'Shared', 'Controls', 'Resources', 'ScrollStitch.xcodeproj'):
             shutil.copytree(ROOT / folder, destination / folder, ignore=shutil.ignore_patterns('xcuserdata'))
-        for name in ('scripts/generate_project.py', 'docs/privacy-inventory.json'):
+        for name in ('scripts/generate_project.py', 'docs/privacy-inventory.json', 'docs/app-store/metadata.zh-Hans.json'):
             target = destination / name
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / name, target)
 
     def testFullStorePackageRejectsMissingFeaturesAndWrongEdition(self):
+        version, build = release.store_version(ROOT)
         info = {'ScrollStitchEdition':'appStore', 'CFBundleDisplayName':'皮蛋',
-                'CFBundleShortVersionString':'1.0.0', 'CFBundleVersion':'1',
+                'CFBundleShortVersionString':version, 'CFBundleVersion':build,
                 'NSScreenCaptureUsageDescription':'record', 'NSAlarmKitUsageDescription':'alarm',
                 'UIBackgroundModes':['screen-capture','processing','fetch'],
                 'ITSAppUsesNonExemptEncryption':False}
@@ -85,6 +102,9 @@ class ReleaseChecksTests(unittest.TestCase):
             (root/'PlugIns/ScrollControls.appex').mkdir(parents=True)
             (root/'2026.v1.json').write_text('{}')
             release.store_bundle_check(root, info)
+            for field in ('CFBundleShortVersionString', 'CFBundleVersion'):
+                with self.subTest(field=field), self.assertRaisesRegex(ValueError, 'version drift'):
+                    release.store_bundle_check(root, {**info, field: info[field] + '0'})
             for missing in ('NSScreenCaptureUsageDescription', 'NSAlarmKitUsageDescription', 'UIBackgroundModes', 'ITSAppUsesNonExemptEncryption'):
                 changed=copy.deepcopy(info); changed.pop(missing)
                 with self.subTest(missing=missing), self.assertRaises(ValueError):
@@ -97,6 +117,21 @@ class ReleaseChecksTests(unittest.TestCase):
             extension.mkdir(parents=True)
             with self.assertRaisesRegex(ValueError, 'exactly one control extension'):
                 release.store_bundle_check(root, info)
+
+    def testStoreMetadataMustMatchGeneratedProject(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.resource_tree(root)
+            path = root / 'docs/app-store/metadata.zh-Hans.json'
+            original = json.loads(path.read_text())
+            for field in ('version', 'build'):
+                path.write_text(json.dumps({**original, field: original[field] + '0'}))
+                with self.subTest(field=field), self.assertRaisesRegex(ValueError, 'version (drift|mismatch)'):
+                    release.resource_check(root)
+                for invalid in ('', '$(CURRENT_PROJECT_VERSION)', 2):
+                    path.write_text(json.dumps({**original, field: invalid}))
+                    with self.subTest(field=field, value=invalid), self.assertRaisesRegex(ValueError, 'invalid Store'):
+                        release.store_version(root)
 
     def testResourcesFailForMissingManifest(self):
         for folder in ('App','Controls'):

@@ -4,10 +4,19 @@ import argparse
 import json
 from pathlib import Path
 import plistlib
+import re
 import subprocess
 
 
-def check(app, edition='developer'):
+def check_controls_id(app_id, actual, expected=None):
+    if expected is None:
+        expected = app_id + '.controls'
+    # A registered extension may use another suffix, but must still belong to this app.
+    if actual != expected or not re.fullmatch(re.escape(app_id) + r'(?:\.[A-Za-z0-9-]+)+', actual):
+        raise ValueError('control extension bundle identifier mismatch')
+
+
+def check(app, edition='developer', controls_bundle_id=None):
     app = Path(app)
     info = plistlib.loads((app / 'Info.plist').read_bytes())
     assert info['MinimumOSVersion'] == '27.0', 'native app must require iOS 27'
@@ -22,7 +31,7 @@ def check(app, edition='developer'):
     assert len(extensions)==1, 'expected only the WidgetKit control extension'
     controls=plistlib.loads((extensions[0]/'Info.plist').read_bytes())
     assert controls['NSExtension']['NSExtensionPointIdentifier']=='com.apple.widgetkit-extension'
-    assert controls['CFBundleIdentifier']==info['CFBundleIdentifier']+'.controls'
+    check_controls_id(info['CFBundleIdentifier'], controls['CFBundleIdentifier'], controls_bundle_id)
     assert info['NSSupportsLiveActivities'] is True
     assert controls['MinimumOSVersion']=='27.0'
     assert controls['CFBundleShortVersionString']==info['CFBundleShortVersionString'], 'extension marketing version mismatch'

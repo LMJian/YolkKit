@@ -9,6 +9,11 @@ ROOT = Path(__file__).resolve().parents[1]
 CHECK = sys.argv[1:] == ["--check"]
 if sys.argv[1:] and not CHECK:
     raise SystemExit("Usage: generate_project.py [--check]")
+store_metadata = json.loads((ROOT / 'docs/app-store/metadata.zh-Hans.json').read_text())
+store_version_settings = {
+    'MARKETING_VERSION': store_metadata['version'],
+    'CURRENT_PROJECT_VERSION': store_metadata['build'],
+}
 def emit(path, data):
     p = ROOT / path
     data = data.encode() if isinstance(data, str) else data
@@ -94,7 +99,7 @@ def configurations(name, settings, base=None):
         elif mode == 'Store' and name != 'ScrollControls':
             fields['buildSettings']['SWIFT_ACTIVE_COMPILATION_CONDITIONS'] = '$(inherited) SCROLLSTITCH_STORE'
         if name == 'ScrollControls' and mode == 'Store':
-            fields['buildSettings'].update(MARKETING_VERSION='1.0.0', CURRENT_PROJECT_VERSION='1',
+            fields['buildSettings'].update(**store_version_settings,
                 SCROLLSTITCH_EDITION='appStore',
                 SWIFT_ACTIVE_COMPILATION_CONDITIONS='$(inherited) SCROLLSTITCH_CONTROLS SCROLLSTITCH_STORE')
         if base:
@@ -128,7 +133,7 @@ for name, folder, product, bundle_suffix in (
     phases = [phase, frameworks, resources]
     settings['ASSETCATALOG_COMPILER_APPICON_NAME'] = 'AppIcon'
     if name == 'ScrollStitchStore':
-        settings.update(SCROLLSTITCH_EDITION='appStore', MARKETING_VERSION='1.0.0', CURRENT_PROJECT_VERSION='1',
+        settings.update(**store_version_settings, SCROLLSTITCH_EDITION='appStore',
             INFOPLIST_FILE='App/Info-Store.plist')
     elif name == 'ScrollControls':
         settings.update(APPLICATION_EXTENSION_API_ONLY='YES',SKIP_INSTALL='YES',

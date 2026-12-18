@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "asOf": "2026-12-08",
-  "scope": "Approved APP filing with local display configuration and pending Apple validation",
+  "asOf": "2026-12-18",
+  "scope": "皮蛋 1.1.0（2）已在中国大陆免费发布。历史记录按各自日期和构建留存，后续源码变更不包含在此发布记录中。",
   "decisions": {
     "edition": "full",
     "price": "free",
@@ -10,22 +10,11 @@
     ],
     "supportEmail": "limingjian.yy@gmail.com",
     "copyright": "2026 李明健",
-    "gui": "本轮授权 Apple 官方网页检查、上架草稿与隐私声明发布；设备操作沿用已确认的验收边界。",
+    "gui": "此前按授权完成备案变更及中国大陆手动发布。历史授权仅适用于当时的操作。",
     "captureWorkflow": "目标内容起点 → 控制中心开始 → 系统确认全屏共享 → 滚动 → 灵动岛完成 → 自动保存到照片 → 相册查看",
     "deviceValidation": "用户确认上述主流程使用正常，要求停止其他结束路径的适配与反复真机测试。后续具体缺陷先在 Mac 用留存输入复现和回归。"
   },
-  "pending": [
-    {
-      "id": "app-filing-display",
-      "status": "configured_locally",
-      "reason": "两份ProductInfo.json已填写京ICP备2026086522号-1A，包含真实编号的6项ProductInformation测试通过。当前本地候选名称为皮蛋，Apple已批准版本及备案名称为卷轴，待明确后续名称方案后准备上传构建。"
-    },
-    {
-      "id": "mainland-availability",
-      "status": "apple_filing_save_failed",
-      "reason": "2026-12-08在App Store Connect尝试保存完整APP备案号，页面返回发生错误、请稍后重试，尚未确认保存与核验成功；中国区公开lookup返回0条结果。"
-    }
-  ],
+  "pending": [],
   "completed": [
     {
       "id": "site-publication",
@@ -214,6 +203,41 @@
       "id": "mainland-filing",
       "status": "complete",
       "reason": "2026-12-08在腾讯云官方控制台读回卷轴APP备案号京ICP备2026086522号-1A，服务状态正常，管局审核通过。"
+    },
+    {
+      "id": "store-rename-draft",
+      "status": "saved_verified",
+      "version": "1.1.0",
+      "verification": "Apple ID 6837656155 下的简体中文名称已保存为皮蛋。新版描述、更新说明和审核备注重载读回，保留手动发布，版本状态为准备提交。"
+    },
+    {
+      "id": "pidan-store-review-submission",
+      "status": "submitted_waiting_for_review",
+      "version": "1.1.0",
+      "build": "2",
+      "verification": "2026-12-09 上传处理完成，App Review 显示 1.1.0（2）等待审核。当时采用手动发布，尚未勾选中国大陆供应。"
+    },
+    {
+      "id": "app-filing-display",
+      "status": "in_verified_distribution_build",
+      "reason": "两份 ProductInfo.json 已填写京ICP备2026086522号-1A，6 项 ProductInformation 测试通过。皮蛋 1.1.0（2）正式分发包通过结构检查，主 App 与控制扩展证书均匹配腾讯云已备案指纹。"
+    },
+    {
+      "id": "mainland-filing-brand-change",
+      "status": "complete",
+      "reason": "12 月 9 日提交名称和图标变更。变更通过后，腾讯云显示服务名称为皮蛋，原 APP 备案号不变，状态正常。"
+    },
+    {
+      "id": "pidan-store-release",
+      "status": "released",
+      "version": "1.1.0",
+      "build": "2",
+      "verification": "App Review 批准后完成手动发布。App Store Connect 读回版本可分发，供应地区仅中国大陆。"
+    },
+    {
+      "id": "mainland-availability",
+      "status": "available",
+      "reason": "12 月 9 日尚未勾选中国大陆，公开查询为空。完成备案归属确认及手动发布后，App Store Connect 显示中国大陆可供应。12 月 18 日 Apple 中国区公开查询返回皮蛋 1.1.0，价格为人民币 0 元。"
     }
   ],
   "handoffNotes": [
@@ -224,7 +248,7 @@
     "2026-11-21 用户明确授权正式提交审核，版本 1.0.0（1）已提交。备案适用性咨询在原案例补充正式标识及提交信息，等待答复；审核通过后采用手动发布。",
     "2026-11-22 用户明确授权正式发布。发布已接受并读回可分发，实际中国大陆供应因缺少 ICP 备案号为 0，已向原支持案例补充此明确阻塞。"
   ],
-  "currentPreparation": {
+  "previousPreparation": {
     "date": "2026-11-22",
     "version": "1.0.0",
     "build": "1",
@@ -255,6 +279,22 @@
     "publicStorefront": "china_lookup_result_count_zero_observed_20261129",
     "mainlandFilingApplication": "submitted_tencent_initial_review_in_progress",
     "filingNumber": "awaiting_bureau_issuance"
+  },
+  "currentPreparation": {
+    "date": "2026-12-18",
+    "version": "1.1.0",
+    "build": "2",
+    "appStoreId": "6837656155",
+    "appReview": "approved",
+    "manualRelease": "confirmed_by_app_store_connect",
+    "mainlandAvailability": "available",
+    "effectiveTerritories": [
+      "CHN"
+    ],
+    "publicStorefront": "https://apps.apple.com/cn/app/id6837656155",
+    "mainlandFilingApplication": "approved",
+    "filingNumber": "京ICP备2026086522号-1A",
+    "historicalAcceptanceAppliesToCurrentBuild": false
   },
   "excludedByOwner": [
     {

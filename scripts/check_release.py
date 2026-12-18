@@ -27,6 +27,14 @@ def require(condition, message):
 def read_plist(path):
     return plistlib.loads(Path(path).read_bytes())
 
+def store_version(root):
+    metadata = json.loads((root / 'docs/app-store/metadata.zh-Hans.json').read_text())
+    for field in ('version', 'build'):
+        value = metadata.get(field)
+        require(isinstance(value, str) and re.fullmatch(r'[0-9]+(?:\.[0-9]+){0,2}', value),
+                f'invalid Store {field}')
+    return metadata['version'], metadata['build']
+
 def resource_check(root=ROOT):
     inventory = json.loads((root / 'docs/privacy-inventory.json').read_text())
     require(inventory['schemaVersion'] == 1, 'unknown privacy inventory schema')
@@ -61,6 +69,7 @@ def resource_check(root=ROOT):
     project = json.loads(subprocess.check_output(['plutil', '-convert', 'json', '-o', '-', str(root / 'ScrollStitch.xcodeproj/project.pbxproj')]))['objects']
     targets = {v['name']: v for v in project.values() if v.get('isa') == 'PBXNativeTarget'}
     require(set(targets) == {'ScrollStitch', 'ScrollStitchStore', 'ScrollControls'}, 'unexpected product targets')
+    version = store_version(root)
     for name, target in targets.items():
         is_store = name == 'ScrollStitchStore'
         is_controls = name == 'ScrollControls'
@@ -86,7 +95,8 @@ def resource_check(root=ROOT):
                         and v.get('APPLICATION_EXTENSION_API_ONLY') == 'YES' for v in modes.values()),
                     'controls capability configuration drift')
             require(modes['Store'].get('SCROLLSTITCH_EDITION') == 'appStore', 'Store controls edition mismatch')
-            require(modes['Store'].get('MARKETING_VERSION') == '1.0.0' and modes['Store'].get('CURRENT_PROJECT_VERSION') == '1', 'Store controls version mismatch')
+            require((modes['Store'].get('MARKETING_VERSION'), modes['Store'].get('CURRENT_PROJECT_VERSION')) == version,
+                    'Store controls version mismatch')
             continue
         require('SCROLLSTITCH_STORE' in modes['Store'].get('SWIFT_ACTIVE_COMPILATION_CONDITIONS', '').split(), 'Store compiler gate missing')
         require(modes['Store']['SWIFT_OPTIMIZATION_LEVEL'] == '-O', 'Store must use Release optimization')
@@ -95,7 +105,8 @@ def resource_check(root=ROOT):
                 flags = settings.get('SWIFT_ACTIVE_COMPILATION_CONDITIONS', '').split()
                 require('SCROLLSTITCH_STORE' in flags and 'SCROLLSTITCH_COLLAGE_ONLY' not in flags, 'full Store capability gate drift')
                 require(settings.get('SCROLLSTITCH_EDITION') == 'appStore', 'Store edition metadata missing')
-                require(settings.get('MARKETING_VERSION') == '1.0.0' and settings.get('CURRENT_PROJECT_VERSION') == '1', 'local candidate version drift')
+                require((settings.get('MARKETING_VERSION'), settings.get('CURRENT_PROJECT_VERSION')) == version,
+                        'local candidate version drift')
             require(set(p.relative_to(root).as_posix() for p in (root/'Resources/Holidays').glob('*.json')).issubset(refs), 'Store annual data missing')
         else:
             require(all('SCROLLSTITCH_STORE' not in modes[m].get('SWIFT_ACTIVE_COMPILATION_CONDITIONS', '') for m in ('Debug', 'Release')), 'local build modes unexpectedly changed')
@@ -143,7 +154,7 @@ def product_check(product):
         require(product.get(key) is None or public_https(product[key]), 'unsafe or placeholder ' + key)
 
 
-def store_bundle_check(app, info):
+def store_bundle_check(app, info, root=ROOT):
     """Require the full release edition, independent of the bundle filename."""
     require(info.get('ScrollStitchEdition') == 'appStore', 'not an App Store candidate')
     require(info.get('CFBundleDisplayName') == '皮蛋', 'unexpected App name')
@@ -154,17 +165,18 @@ def store_bundle_check(app, info):
     require(list(Path(app).glob('*.v*.json')), 'Store annual alarm data missing')
     require(info.get('UIBackgroundModes') == ['screen-capture','processing','fetch'], 'Store background modes mismatch')
     require(info.get('ITSAppUsesNonExemptEncryption') is False, 'export compliance declaration missing')
-    require(info.get('CFBundleShortVersionString') == '1.0.0' and info.get('CFBundleVersion') == '1', 'local candidate version drift')
+    require((info.get('CFBundleShortVersionString'), info.get('CFBundleVersion')) == store_version(root),
+            'local candidate version drift')
 
 
-def local_check(app, root=ROOT):
+def local_check(app, root=ROOT, controls_bundle_id=None):
     result = resource_check(root)
     app = Path(app).resolve()
     require(app.is_dir() and app.suffix == '.app', 'actual .app bundle required')
     app_info = read_plist(app / 'Info.plist')
-    store_bundle_check(app, app_info)
+    store_bundle_check(app, app_info, root)
     from check_native_package import check as native_check
-    native_check(app, edition='appStore')
+    native_check(app, edition='appStore', controls_bundle_id=controls_bundle_id)
     revision = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=root, text=True).strip()
     digest = source_digest(root)
     require(app_info.get('M0BuildConfiguration') == 'Store', 'not Store configuration')
@@ -192,7 +204,7 @@ def local_check(app, root=ROOT):
     executable = app / app_info['CFBundleExecutable']
     return {**result, 'build_revision': revision, 'source_digest': digest, 'configuration': 'Store', 'edition': 'appStore', 'extensions': 1,
             'version': app_info['CFBundleShortVersionString'] + ' (' + app_info['CFBundleVersion'] + ')',
-            'bundle_id': app_info['CFBundleIdentifier'], 'boundary': 'unsigned local archive structure; no distribution entitlement or UI/runtime claim'}
+            'bundle_id': app_info['CFBundleIdentifier'], 'boundary': 'local archive structure; no distribution entitlement or UI/runtime claim'}
 
 
 def distribution_signing_check(app):
@@ -267,13 +279,14 @@ def main():
     parser.add_argument('--mode', choices=['resources', 'local', 'distribution'], required=True)
     parser.add_argument('--app', type=Path)
     parser.add_argument('--decisions', type=Path)
+    parser.add_argument('--controls-bundle-id', help='expected registered control extension bundle identifier')
     args = parser.parse_args()
     try:
         if args.mode == 'resources':
             result = resource_check()
         else:
             require(args.app is not None, '--app is required')
-            result = local_check(args.app)
+            result = local_check(args.app, controls_bundle_id=args.controls_bundle_id)
         if args.mode == 'distribution':
             result.update(distribution_signing_check(args.app))
             require(args.decisions is not None, '--decisions is required')
