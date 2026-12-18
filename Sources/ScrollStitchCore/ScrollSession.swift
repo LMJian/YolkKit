@@ -121,13 +121,18 @@ public struct ScrollSession: Codable, Equatable, Sendable, Identifiable {
         retry.message = nil
         return retry
     }
+    func canDiscardFailedCapture(in store: TaskStore) throws -> Bool {
+        guard phase == .failed || phase == .interrupted, savedPages == 0,
+              try !store.captureSnapshot(taskID: taskID, verifyFiles: false).frames.isEmpty else { return false }
+        return try store.capturePhotoRecords(taskID: taskID).allSatisfy { $0.phase == .failed }
+    }
     public func validate() throws {
         guard version == 1 else { throw ScrollStitchError.unsupportedSchema }
         guard page >= 0, page < 512, savedPages >= 0 else { throw ScrollStitchError.corruptData }
     }
 }
 
-/// Each session owns a TaskStore. Only confirmed saves can release their media.
+/// Each session owns a TaskStore. Only confirmed saves release media automatically.
 /// The main app is the sole command executor; the extension only reads snapshots.
 public final class ScrollLibrary: @unchecked Sendable {
     public let root: URL
@@ -143,6 +148,26 @@ public final class ScrollLibrary: @unchecked Sendable {
         guard session.phase == .saved else { return }
         try store(for: session.id).discardSavedCaptureMedia(taskID: session.taskID,
             selectionFingerprint: session.selectionFingerprint, savedPages: session.savedPages)
+    }
+    /// Only after explicit confirmation. Recheck the disk state and all photo
+    /// records while neither a capture nor a Photos writer can own the task.
+    func discardFailedCapture(_ work: ScrollSession) throws {
+        let path = try AssetPath(work.id.uuidString + "/scroll-session.json").resolved(in: root)
+        guard FileManager.default.fileExists(atPath: path.path) else { throw ScrollStitchError.wrongTask }
+        let store = try store(for: work.id)
+        let owners = try store.acquireDiagnosticLease()
+        try withExtendedLifetime(owners) {
+            let current = try JSONDecoder().decode(ScrollSession.self, from: Data(contentsOf: path))
+            try current.validate()
+            guard current == work, try current.canDiscardFailedCapture(in: store) else {
+                throw ScrollStitchError.staleOperation
+            }
+            let tasks = try AssetPath("tasks").resolved(in: store.root)
+            guard try FileManager.default.contentsOfDirectory(atPath: tasks.path) == [work.taskID.uuidString] else {
+                throw ScrollStitchError.wrongTask
+            }
+            try FileManager.default.removeItem(at: store.root)
+        }
     }
     public func sessions() throws -> [ScrollSession] {
         let files=try FileManager.default.contentsOfDirectory(at:root,includingPropertiesForKeys:[.isSymbolicLinkKey])

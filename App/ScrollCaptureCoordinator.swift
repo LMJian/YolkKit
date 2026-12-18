@@ -6,12 +6,23 @@ import UserNotifications
 import WidgetKit
 @preconcurrency import BackgroundTasks
 
+private struct CaptureStartError: LocalizedError, CustomLocalizedStringResourceConvertible {
+    let localizedStringResource: LocalizedStringResource
+    var errorDescription: String? { String(localized: localizedStringResource) }
+}
+
 /// App-owned orchestration survives view dismissal. Native capture only emits
 /// committed frames; computation and the durable Photos ledger own completion.
 @MainActor final class ScrollCaptureCoordinator: NSObject, ObservableObject {
     static let shared = ScrollCaptureCoordinator()
     @Published private(set) var session: ScrollSession?
-    @Published private(set) var pendingCaptures: [ScrollSession] = []
+    struct PendingCapture: Identifiable {
+        let work: ScrollSession
+        let canRetry: Bool
+        let canDiscard: Bool
+        var id: UUID { work.id }
+    }
+    @Published private(set) var pendingCaptures: [PendingCapture] = []
     @Published private(set) var message = "从控制中心开始滚动截图"
     @Published private(set) var errorMessage: String?
     @Published var axis: ScrollAxis = .vertical {
@@ -70,7 +81,7 @@ import WidgetKit
     }
     var active: Bool { session?.phase.unfinished == true }
 
-    func toggle() async {
+    func toggle() async throws {
         if native.choosing { native.represent(); await native.waitForPicker(); return }
         if let phase = session?.phase, [.starting, .recording, .paused].contains(phase) {
             await finish(); return
@@ -80,6 +91,9 @@ import WidgetKit
         guard !operation, !active, worker == nil, native.idle else { return }
         operation = true
         do {
+            guard ActivityAuthorizationInfo().areActivitiesEnabled else {
+                throw CaptureStartError(localizedStringResource: "请在系统设置中允许皮蛋使用实时活动，才能在灵动岛点「完成」。")
+            }
             let library = try openLibrary()
             let (value, store, lease) = try library.begin(axis: axis)
             session = value; self.store = store; owner = lease
@@ -87,14 +101,21 @@ import WidgetKit
             let archive = try ScrollFrameArchive(store: store, taskID: value.taskID, owner: lease,
                 options: ScrollCaptureOptions(axis: axis, keepsStatusBar: keepsStatusBar),
                 topCropRatio: ScrollNativeCapture.topCropRatio())
+            // Never ask for screen sharing without the user's Done control.
+            guard await announce("请确认共享整个屏幕") else {
+                throw CaptureStartError(localizedStringResource: "实时活动未能启动，未开始共享。请检查皮蛋的实时活动设置后重试。")
+            }
             try native.present(archive: archive)
-            await announce("请确认共享整个屏幕")
             releaseOperation()
             await native.waitForPicker()
         } catch {
             releaseOperation()
             if let session, let store, let owner { try? store.finishCapture(taskID: session.taskID, owner: owner, reason: .unknown) }
             owner = nil
+            if let failure = error as? CaptureStartError {
+                await fail(failure.localizedDescription)
+                throw failure
+            }
             await fail("暂时无法开始共享。请结束其他录屏后重试。")
         }
     }
@@ -308,15 +329,31 @@ import WidgetKit
     }
     private func refreshPendingCaptures(in library: ScrollLibrary, from sessions: [ScrollSession]? = nil) {
         guard let sessions = sessions ?? (try? library.sessions()) else { return }
-        pendingCaptures = sessions.filter { work in
+        pendingCaptures = sessions.compactMap { work in
             switch work.phase {
-            case .permissionRequired, .saveUncertain: return true
-            case .failed:
-                guard let store = try? library.store(for: work.id) else { return false }
-                return (try? work.retrying(in: store)) != nil
-            default: return false
+            case .permissionRequired, .saveUncertain:
+                return PendingCapture(work: work, canRetry: work.phase == .permissionRequired, canDiscard: false)
+            case .failed, .interrupted:
+                guard let store = try? library.store(for: work.id) else { return nil }
+                let canRetry = (try? work.retrying(in: store)) != nil
+                let canDiscard = (try? work.canDiscardFailedCapture(in: store)) == true
+                guard canRetry || canDiscard else { return nil }
+                return PendingCapture(work: work, canRetry: canRetry, canDiscard: canDiscard)
+            default: return nil
             }
         }
+    }
+    func discard(_ work: ScrollSession) async {
+        guard !operation, !active, worker == nil, let library else { return }
+        operation = true
+        defer { releaseOperation() }
+        do {
+            try await Task.detached(priority: .utility) { try library.discardFailedCapture(work) }.value
+            if session?.id == work.id { session = nil; store = nil; errorMessage = nil }
+        } catch {
+            errorMessage = "无法删除这次截图，请检查保存状态或稍后重试。"
+        }
+        refreshPendingCaptures(in: library)
     }
     /// Explicit recovery is available only for a sealed input or completed
     /// result. The durable photo ledger still blocks uncertain writes.
@@ -351,9 +388,9 @@ import WidgetKit
         backgroundGeneration = UUID()
         if background != .invalid {UIApplication.shared.endBackgroundTask(background);background = .invalid}
     }
-    private func announce(_ text:String) async {
+    @discardableResult private func announce(_ text:String) async -> Bool {
         message=text
-        guard let session else {return}
+        guard let session else {return false}
         refreshControls(ScrollControlPhase(sessionPhase:session.phase.rawValue))
         let content=ActivityContent(state:ScrollActivityAttributes.ContentState(phase:session.phase.rawValue,message:text,page:session.page),staleDate:nil)
         if let activity {
@@ -365,6 +402,7 @@ import WidgetKit
         } else if session.phase.unfinished,ActivityAuthorizationInfo().areActivitiesEnabled {
             activity=try? Activity.request(attributes:ScrollActivityAttributes(sessionID:session.id.uuidString),content:content,pushType:nil)
         }
+        return activity != nil
     }
     private func refreshControls(_ phase: ScrollControlPhase) {
         ScrollControlState.publish(phase)

@@ -20,7 +20,7 @@ struct ToggleScrollIntent: LiveActivityIntent {
     static var allowedExecutionTargets: IntentExecutionTargets { .main }
     func perform() async throws -> some IntentResult {
         #if !SCROLLSTITCH_CONTROLS && canImport(ScreenCaptureKit)
-        await ScrollCaptureCoordinator.shared.toggle()
+        try await ScrollCaptureCoordinator.shared.toggle()
         #else
         throw ScrollControlError.mainAppRequired
         #endif

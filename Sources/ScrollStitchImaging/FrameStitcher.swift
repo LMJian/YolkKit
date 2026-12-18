@@ -637,7 +637,8 @@ final class FrameStitcher {
         }
 
         func displacement(from previous: Int, to current: Int, comparison: VerticalShiftComparison? = nil) throws -> Int? {
-            if sameViewport(samples[previous].gray, samples[current].gray) {
+            if sameViewport(samples[previous].gray, samples[current].gray) ||
+                OverlapEstimator.localizedChange(samples[previous].gray, samples[current].gray) {
                 return 0
             }
             let comparison = comparison ?? OverlapEstimator.compareVertical(from: samples[previous].gray, to: samples[current].gray)
@@ -779,6 +780,9 @@ final class FrameStitcher {
                         reference = PositionedFrame(index: indices[local], offset: reference.offset + shift)
                         positioned.append(reference)
                     }
+                    // A transient frame may be skipped, but the first non-panel
+                    // viewport must be connected just like the last one.
+                    guard reference.index == indices[0] else { throw StitchError.unseenGap }
                 }
                 reference = positioned[0]
                 for local in (anchorLocal + 1)..<indices.count {
@@ -1220,6 +1224,70 @@ final class FrameStitcher {
         return pages.filter { !$0.isEmpty }
     }
 
+    /// A moving iOS scroll indicator can appear in several successive slices.
+    /// Only restore it on a flat margin captured cleanly on this same page.
+    private struct ScrollIndicator {
+        let clean: CGImage
+        let background: Int
+        var patches: [(source: CGRect, destination: CGRect)] = []
+        var first: CGRect?
+        var moved = false
+
+        init?(_ image: CGImage) {
+            guard let edge = Self.margin(image), let pixels = try? FrameRaster(image: edge) else { return nil }
+            let color = pixels.rgba.prefix(4)
+            guard pixels.rgba.enumerated().allSatisfy({ abs(Int($0.element) - Int(color[$0.offset % 4])) <= 3 }) else { return nil }
+            clean = edge
+            background = pixels.luma(0, 0)
+        }
+
+        static func margin(_ image: CGImage) -> CGImage? {
+            guard image.width >= 27 else { return nil }
+            return image.cropping(to: CGRect(x: image.width - 27, y: 0, width: 27, height: image.height))
+        }
+
+        mutating func observe(_ image: CGImage, slice: CGRect, destinationY: CGFloat) {
+            guard let edge = Self.margin(image), let pixels = try? FrameRaster(image: edge) else { return }
+            // A 3 pt thumb, inset 3 pt at 2x or 3x. Check the full source
+            // before intersecting with the visible (often truncated) slice.
+            for size in [6, 9] {
+                let x = edge.width - 2 * size
+                func marked(_ y: Int) -> Bool { abs(pixels.luma(x + size / 2, y) - background) > 24 }
+                let rows = 0..<edge.height
+                guard let top = rows.first(where: marked), let bottom = rows.last(where: marked),
+                      bottom - top > size * 5 else { continue }
+                let ink = pixels.luma(x + size / 2, (top + bottom) / 2)
+                let matches = (top...bottom).allSatisfy { y in
+                    guard marked(y), abs(pixels.luma(x - 4, y) - background) < 12,
+                          abs(pixels.luma(x + size + 3, y) - background) < 12 else { return false }
+                    if y - top < size || bottom - y < size { return true } // rounded caps
+                    return (x..<(x + size)).allSatisfy { abs(pixels.luma($0, y) - ink) < 12 }
+                }
+                guard matches else { continue }
+                let thumb = CGRect(x: image.width - 2 * size, y: top, width: size, height: bottom - top + 1)
+                if let first {
+                    guard first.width == thumb.width, abs(first.height - thumb.height) <= 2 else { return }
+                    if thumb.minY > first.minY { moved = true }
+                } else { first = thumb }
+                let visible = slice.intersection(thumb)
+                if !visible.isEmpty {
+                    patches.append((visible.offsetBy(dx: -CGFloat(image.width - edge.width), dy: 0),
+                                    visible.offsetBy(dx: 0, dy: destinationY - slice.minY)))
+                }
+                return
+            }
+        }
+
+        func restore() {
+            guard moved else { return }
+            for patch in patches {
+                if let original = clean.cropping(to: patch.source) {
+                    UIImage(cgImage: original).draw(in: patch.destination)
+                }
+            }
+        }
+    }
+
     private func render(page: [Piece], width: CGFloat, to outputURL: URL) throws {
         let height = page.reduce(CGFloat(0)) { $0 + $1.sourceRect.height }
         let format = UIGraphicsImageRendererFormat()
@@ -1233,10 +1301,15 @@ final class FrameStitcher {
             UIColor.systemBackground.setFill()
             context.fill(CGRect(x: 0, y: 0, width: width, height: height))
             var destinationY: CGFloat = 0
+            var indicator: ScrollIndicator?
+            var opening = true
 
             for piece in page {
                 autoreleasepool {
                     guard let frameURL = piece.frameURL else {
+                        indicator?.restore()
+                        indicator = nil
+                        opening = true
                         UIColor(white: 0.93, alpha: 1).setFill()
                         context.fill(CGRect(x: 0, y: destinationY, width: width, height: piece.sourceRect.height))
                         return
@@ -1257,9 +1330,18 @@ final class FrameStitcher {
                         height: source.size.height
                     ))
                     context.cgContext.restoreGState()
+                    if let image = source.cgImage {
+                        if opening {
+                            indicator = ScrollIndicator(image)
+                            opening = false
+                        } else {
+                            indicator?.observe(image, slice: piece.sourceRect, destinationY: destinationY)
+                        }
+                    }
                 }
                 destinationY += piece.sourceRect.height
             }
+            indicator?.restore()
         }
 
         if let unreadable { throw StitchError.unreadableFrame(unreadable) }

@@ -7,6 +7,7 @@ struct ScrollCaptureHome:View {
     @ObservedObject private var capture=ScrollCaptureCoordinator.shared
     @AppStorage("scroll.onboarding.completed") private var introduced=false
     @State private var guide=false
+    @State private var deleting: ScrollSession?
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     var body:some View {
@@ -15,6 +16,9 @@ struct ScrollCaptureHome:View {
                 VStack(alignment:.leading,spacing:24) {
                     Text("控制中心开始，灵动岛完成。\n皮蛋自动整理并保存到照片。")
                         .foregroundStyle(.secondary)
+                    if let message=capture.errorMessage {
+                        Label(message,systemImage:"exclamationmark.circle").font(.subheadline).foregroundStyle(.secondary)
+                    }
                     if capture.active {
                         VStack(alignment:.leading,spacing:16) {
                             Label(capture.message,systemImage:"record.circle").font(.headline)
@@ -42,17 +46,14 @@ struct ScrollCaptureHome:View {
                                 .buttonStyle(.borderedProminent).frame(maxWidth: .infinity, minHeight: 44)
                             Text("先打开目标 App，停在内容起点，再从控制中心点「皮蛋」。")
                                 .font(.footnote).foregroundStyle(.secondary)
-                            Button("从皮蛋打开共享面板", systemImage: "record.circle") { Task { await capture.toggle() } }
+                            Button("从皮蛋打开共享面板", systemImage: "record.circle") { Task { try? await capture.toggle() } }
                                 .buttonStyle(.bordered).frame(minHeight: 44)
                             Text("从这里开启共享后，请返回要截取的 App 再滚动。")
                                 .font(.footnote).foregroundStyle(.secondary)
                         } else if capture.session?.phase == .choosing {
-                            Button { Task { await capture.toggle() } } label: { Text("重新打开共享面板").minimumTapTarget() }
+                            Button { Task { try? await capture.toggle() } } label: { Text("重新打开共享面板").minimumTapTarget() }
                         }
                     }.padding(20).background(.background,in:RoundedRectangle(cornerRadius:24))
-                    if let message=capture.errorMessage {
-                        Label(message,systemImage:"exclamationmark.circle").font(.subheadline).foregroundStyle(.secondary)
-                    }
                     if capture.session?.phase == .saved, capture.errorMessage == nil {
                         Label("长图已保存，请在「照片」中查看", systemImage: "checkmark.circle")
                             .font(.subheadline)
@@ -69,6 +70,14 @@ struct ScrollCaptureHome:View {
             }.background(Color(uiColor:.systemGroupedBackground))
                 .navigationTitle("滚动截图").navigationBarTitleDisplayMode(.large)
                 .appHelp()
+                .confirmationDialog("删除这次截图的本地素材？", isPresented: Binding(
+                    get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
+                    titleVisibility: .visible, presenting: deleting) { work in
+                    Button("删除素材", role: .destructive) { Task { await capture.discard(work) } }
+                    Button("取消", role: .cancel) {}
+                } message: { _ in
+                    Text("删除后无法恢复，不会影响其他截图或系统「照片」。")
+                }
                 .sheet(isPresented:$guide, onDismiss: { introduced = true }) {
                     ScrollOnboarding { guide = false }
                 }
@@ -89,8 +98,9 @@ struct ScrollCaptureHome:View {
         Button("完成") { Task { await capture.finish() } }
             .buttonStyle(.borderedProminent).controlSize(.large)
     }
-    private func recoveryRow(_ work: ScrollSession) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+    private func recoveryRow(_ pending: ScrollCaptureCoordinator.PendingCapture) -> some View {
+        let work = pending.work
+        return VStack(alignment: .leading, spacing: 8) {
             Text(work.createdAt, format: .dateTime.month().day().hour().minute())
                 .font(.caption).foregroundStyle(.secondary)
             switch work.phase {
@@ -99,8 +109,13 @@ struct ScrollCaptureHome:View {
             case .saveUncertain:
                 Text("保存结果待确认，请先查看「照片」。皮蛋会保留素材，避免重复写入。")
             default:
-                Text(work.message ?? "处理未完成，原始素材已保留。")
-                Button { Task { await capture.retry(work) } } label: { Text("重试自动处理").minimumTapTarget() }
+                Text(work.message ?? "录制被中断，原始素材已保留。")
+                if pending.canRetry {
+                    Button { Task { await capture.retry(work) } } label: { Text("重试自动处理").minimumTapTarget() }
+                }
+                if pending.canDiscard {
+                    Button(role: .destructive) { deleting = work } label: { Text("删除本次素材").minimumTapTarget() }
+                }
             }
         }
         .padding(16).frame(maxWidth: .infinity, alignment: .leading)

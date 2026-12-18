@@ -93,17 +93,17 @@ enum BidirectionalScrollSelector {
         var transitions = 0
         for index in 1..<frames.count {
             guard frames[index - 1].pixels != frames[index].pixels else { continue }
-            transitions += 1
+            // A caret blink or a fading indicator is not another scroll.
+            // Count only changes large enough to be tested for motion.
             guard OverlapEstimator.meanAbsoluteDifference(frames[index - 1], frames[index]) >= 2.6 else { continue }
+            transitions += 1
             let comparison = OverlapEstimator.compareVertical(from: frames[index - 1], to: frames[index])
             comparisons[index] = comparison
             if let estimate = comparison.estimate() {
                 edges.append(Edge(index: index, transition: transitions, estimate: estimate))
             }
         }
-        // Exact repeats while stationary do not turn a two-viewport
-        // capture into a multi-transition sequence. Any other transition
-        // still requires a second supporting edge to reject app switches.
+        // A second substantial change still requires a supporting edge.
         let minimumEdges = transitions == 1 ? 1 : 2
         // A stationary pause consumes no transition gap. Keep the original
         // indices for registration, including every frame held during a pause.
@@ -131,6 +131,19 @@ enum BidirectionalScrollSelector {
 }
 
 enum OverlapEstimator {
+    /// A blinking caret can fail a local contrast check even though the rest
+    /// of the viewport is fixed. Do not merge changes spread across the page.
+    static func localizedChange(_ a: GrayFrame, _ b: GrayFrame) -> Bool {
+        guard meanAbsoluteDifference(a, b) < 0.5 else { return false }
+        var left = a.width, right = 0, top = a.height
+        for i in a.pixels.indices where abs(Int(a.pixels[i]) - Int(b.pixels[i])) > 8 {
+            let x = i % a.width, y = i / a.width
+            left = min(left, x); right = max(right, x); top = min(top, y)
+            if right - left >= a.width / 8 || y - top >= a.height / 4 { return false }
+        }
+        return true
+    }
+
     static func compareVertical(from previous: GrayFrame, to current: GrayFrame) -> VerticalShiftComparison {
         VerticalShiftComparison(
             downward: compare(from: previous, to: current),

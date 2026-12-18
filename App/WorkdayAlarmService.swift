@@ -143,10 +143,17 @@ final class WorkdayAlarmService: ObservableObject {
         return reconciled
     }
 
+    // A confirmation dialog can stay open while a calendar download finishes.
+    // Wait for reconciliation, then read the current rules before applying the edit.
+    private func waitForRefresh() async {
+        guard busy else { return }
+        for await _ in $busy.values where !busy { break }
+    }
+
     func save(_ rule: WorkdayAlarmRule) async -> Bool {
         // Downloads never block editing or scheduling against valid local data.
         // A completed update requests another reconciliation of the latest rules.
-        guard !busy else { return false }
+        await waitForRefresh()
         var next = rules
         let now = Date()
         let index = next.firstIndex { $0.id == rule.id }
@@ -159,12 +166,14 @@ final class WorkdayAlarmService: ObservableObject {
         // the home screen then exposes that issue and confirmed coverage.
         return await refresh(requestPermission: rule.enabled, replacement: next)
     }
-    func toggle(_ rule: WorkdayAlarmRule, enabled: Bool) async {
-        var changed = rule; changed.enabled = enabled
-        _ = await save(changed)
+    func updateRule(_ id: UUID, _ edit: (inout WorkdayAlarmRule) -> Void) async {
+        await waitForRefresh()
+        guard var rule = rules.first(where: { $0.id == id }) else { return }
+        edit(&rule)
+        _ = await save(rule)
     }
     func delete(_ rule: WorkdayAlarmRule) async {
-        guard !busy else { return }
+        await waitForRefresh()
         await refresh(replacement: rules.filter { $0.id != rule.id })
     }
     func setAutomaticUpdates(_ enabled: Bool) {
@@ -178,7 +187,7 @@ final class WorkdayAlarmService: ObservableObject {
             try load()
             if let catalog {
                 let count = try await catalog.refresh()
-                updateMessage = count == 0 ? "已检查，当前安排是最新版本。" : "已更新 \(count) 个年度，正在核对未来闹钟。"
+                updateMessage = count == 0 ? "已检查，当前安排是最新版本。" : "已更新 \(count) 个年度。"
             }
         } catch {
             updateMessage = "\(error.localizedDescription) 已有安排仍可离线使用。"

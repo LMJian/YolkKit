@@ -171,4 +171,74 @@ final class ScrollSessionTests:XCTestCase {
         XCTAssertFalse(try store.cleanup(taskID:pair.0.taskID,explicit:false,now:Date.distantFuture))
         XCTAssertNotNil(try store.current())
     }
+
+    func testDiscardOnlyConfirmedFailedOrInterruptedSessionAfterOwnersRelease() throws {
+        for interrupted in [false, true] {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let library = try ScrollLibrary(root: root)
+            do {
+                let (initial, store, owner) = try pendingSeal(in: library)
+                var work = initial
+                try store.finishCapture(taskID: work.taskID, owner: owner, reason: interrupted ? .unknown : .userStopped)
+                try work.apply(interrupted ? .interrupted : .failed("缺少重叠画面"))
+                try library.save(work)
+                XCTAssertThrowsError(try library.discardFailedCapture(work))
+                withExtendedLifetime(owner) {}
+            }
+            let work = try XCTUnwrap(library.sessions().first)
+            let store = try library.store(for: work.id)
+            XCTAssertEqual(try work.retrying(in: store) == nil, interrupted)
+            XCTAssertTrue(try work.canDiscardFailedCapture(in: store))
+            do {
+                let reader = try store.acquireShareLease(taskID: work.taskID)
+                XCTAssertThrowsError(try library.discardFailedCapture(work))
+                withExtendedLifetime(reader) {}
+            }
+            XCTAssertEqual(try store.captureSnapshot(taskID: work.taskID).frames.count, 1)
+            let (other, otherStore, lease) = try library.begin(axis: .horizontal)
+            try library.discardFailedCapture(work)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: store.root.path))
+            XCTAssertEqual(try library.sessions(), [other])
+            XCTAssertEqual(try otherStore.captureSnapshot(taskID: other.taskID).phase, .capturing)
+            try otherStore.finishCapture(taskID: other.taskID, owner: lease, reason: .unknown)
+            var cancelled = other
+            try cancelled.apply(.failed("已取消屏幕共享"))
+            try library.save(cancelled)
+            XCTAssertFalse(try cancelled.canDiscardFailedCapture(in: otherStore))
+        }
+    }
+
+    func testDiscardRechecksSessionAndEntirePhotoLedgerAfterConfirmation() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = try ScrollLibrary(root: root)
+        do {
+            let (initial, store, owner) = try pendingSeal(in: library)
+            try store.finishCapture(taskID: initial.taskID, owner: owner, reason: .userStopped)
+            var work = initial
+            try work.apply(.failed("保存未完成"))
+            try library.save(work)
+        }
+        let work = try XCTUnwrap(library.sessions().first)
+        let store = try library.store(for: work.id)
+        XCTAssertTrue(try work.canDiscardFailedCapture(in: store))
+        let retry = try XCTUnwrap(work.retrying(in: store))
+        try library.save(retry)
+        XCTAssertThrowsError(try library.discardFailedCapture(work))
+        XCTAssertFalse(try retry.canDiscardFailedCapture(in: store))
+        try library.save(work)
+        let ledger = try store.taskDirectory(work.taskID).appendingPathComponent("photo-save-v1.json")
+        let id = String(repeating: "a", count: 64)
+        let protected = try [PhotoSavePhase.writing, .saved].map { phase in
+            try JSONEncoder().encode(PhotoSaveLedger(records: [id: PhotoSaveRecord(resultID: id, phase: phase)]))
+        }
+        for data in protected + [Data("{".utf8)] {
+            try data.write(to: ledger)
+            XCTAssertThrowsError(try library.discardFailedCapture(work))
+            XCTAssertEqual(try Data(contentsOf: ledger), data)
+            XCTAssertEqual(try store.captureSnapshot(taskID: work.taskID).frames.count, 1)
+            XCTAssertEqual(try library.sessions(), [work])
+        }
+    }
 }

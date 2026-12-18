@@ -14,9 +14,13 @@ final class CapturePipelineTests: XCTestCase {
         let value=UInt32(truncatingIfNeeded:block) &* 1274126177
         return [UInt8(truncatingIfNeeded:value>>16),UInt8(truncatingIfNeeded:value>>8),UInt8(truncatingIfNeeded:value),255]
     }
-    private func image(_ offset:Int, expandedActivity: Bool = false) throws -> CGImage {
+    private func image(_ offset:Int, expandedActivity: Bool = false, caretHeight: Int = 0) throws -> CGImage {
         var bytes=[UInt8]();bytes.reserveCapacity(width*height*4)
         for y in 0..<height { for x in 0..<width {
+            if (120..<124).contains(x), (230..<230+caretHeight).contains(y) {
+                bytes += [0, 0, 0, 255]
+                continue
+            }
             if expandedActivity, (12..<124).contains(y), (16..<width-16).contains(x) {
                 bytes += (64..<96).contains(y) && (150..<218).contains(x) ? [235, 40, 40, 255] : [0, 0, 0, 255]
                 continue
@@ -164,6 +168,93 @@ final class CapturePipelineTests: XCTestCase {
         XCTAssertEqual(actual.height, 1072)
         XCTAssertTrue(try FrameRaster(image: actual).rgba == FrameRaster(image: expected).rgba, "Opening pixels must match the complete source journey")
     }
+    func testUnmatchedOpeningCannotPublishOnlyTheSuffix() async throws {
+        for start in [[0], [0, 0, 0]] {
+            let offsets = start + [960, 1120, 1280, 1440, 1600, 1760]
+            let capture = try record([offsets])
+            let result = try await run(capture)
+            XCTAssertEqual(result.status, .recoverableFailure)
+            XCTAssertFalse(result.readyForPhotoSave)
+            XCTAssertTrue(result.pages.isEmpty)
+            XCTAssertFalse(result.gaps.isEmpty)
+            XCTAssertEqual(try capture.0.captureSnapshot(taskID: capture.1, verifyFiles: true).frames.count, offsets.count)
+        }
+    }
+
+    func testBlinkDuringShortScrollDoesNotRequireAnExtraMovement() async throws {
+        let clean = try await run(record([[0,160]]))
+        XCTAssertEqual(clean.pages.first?.result.size.height, 752)
+        for size in [16, 32, 64] {
+            let blink = try image(0, caretHeight: size)
+            let set = try await run(recordFrames([image(0), blink, image(160)]))
+            XCTAssertTrue(set.readyForPhotoSave)
+            XCTAssertEqual(set.pages.first?.result.sha256, clean.pages.first?.result.sha256)
+        }
+        let still = try await run(recordFrames([image(0), image(0, caretHeight: 16), image(0)]))
+        XCTAssertFalse(still.readyForPhotoSave)
+        let gap = try await run(recordFrames([image(0), image(0, caretHeight: 16), image(10000)]))
+        XCTAssertFalse(gap.readyForPhotoSave)
+    }
+
+    func testFinishKeepsLatestValidFrameInsideSamplingInterval() async throws {
+        let store = try storage()
+        func capture() throws -> UUID {
+            let (task, owner) = try store.beginCapture()
+            let archive = try ScrollFrameArchive(store: store, taskID: task.taskID, owner: owner,
+                options: ScrollCaptureOptions(), topCropRatio: 0.075)
+            let size = try PixelSize(width: width, height: height)
+            for (t,offset) in [(0.0,0), (0.3,160), (0.35,200), (0.4,320), (0.38,10000)] {
+                try archive.append(jpeg: jpeg(image(offset)), size: size, pts: t)
+            }
+            try archive.append(jpeg: jpeg(image(10000)), size: size, pts: 0.45, hostForeground: true)
+            archive.seal()
+            XCTAssertFalse(try archive.append(jpeg: jpeg(image(10000)), size: size, pts: 0.48))
+            try archive.finish(complete: true)
+            return task.taskID
+        }
+        let id = try capture()
+        XCTAssertEqual(try store.captureSnapshot(taskID: id, verifyFiles: true).frames.map(\.monotonicPTS), [0, 0.3, 0.4])
+        let result = try await run((store, id))
+        let clean = try await run(record([[0,160,320]]))
+        XCTAssertEqual(result.pages.first?.result.size.height, 912)
+        XCTAssertEqual(result.pages.first?.result.sha256, clean.pages.first?.result.sha256)
+    }
+
+    func testPageBreakFlushesOnlyTheLastPendingFrame() throws {
+        let store = try storage(), (task, owner) = try store.beginCapture()
+        let archive = try ScrollFrameArchive(store: store, taskID: task.taskID, owner: owner,
+            options: ScrollCaptureOptions(), topCropRatio: 0.075)
+        let size = try PixelSize(width: width, height: height)
+        var encoded: [Int] = []
+        for (index, time) in [0.0, 0.1, 0.25, 0.28, 0.32].enumerated() {
+            try archive.append(pts: time, videoOrientation: 1, hostForeground: false) { [self] in
+                encoded.append(index)
+                return (try jpeg(image(index * 40)), size)
+            }
+        }
+        XCTAssertEqual(encoded, [0, 2])
+        XCTAssertTrue(try archive.togglePage())
+        XCTAssertEqual(encoded, [0, 2, 4])
+        XCTAssertFalse(try archive.togglePage())
+        XCTAssertTrue(try archive.append(jpeg: jpeg(image(480)), size: size, pts: 0.4))
+        try archive.finish(complete: true)
+        XCTAssertEqual(try store.captureSnapshot(taskID: task.taskID).frames.map(\.monotonicPTS), [0, 0.25, 0.32, 0.4])
+        let data = try Data(contentsOf: store.taskDirectory(task.taskID).appendingPathComponent("scroll-frames.json"))
+        XCTAssertEqual(try JSONDecoder().decode(ScrollFrameInput.self, from: data).segmentStarts, [0, 3])
+    }
+
+    func testFailedPendingFrameCannotSealACompletePrefix() throws {
+        let store = try storage(), (task, owner) = try store.beginCapture()
+        let archive = try ScrollFrameArchive(store: store, taskID: task.taskID, owner: owner,
+            options: ScrollCaptureOptions(), topCropRatio: 0.075)
+        let size = try PixelSize(width: width, height: height)
+        try archive.append(jpeg: jpeg(image(0)), size: size, pts: 0)
+        try archive.append(jpeg: jpeg(image(160)), size: size, pts: 0.3)
+        try archive.append(jpeg: Data([0]), size: size, pts: 0.4)
+        XCTAssertThrowsError(try archive.finish(complete: true))
+        XCTAssertEqual(try store.captureSnapshot(taskID: task.taskID, verifyFiles: true).phase, .interrupted)
+    }
+
     func testExplicitPagesRemainOrderedEvenWhenIdentical() async throws {
         let single=try record([[0,160,320]])
         let twice=try record([[0,160,320],[0,160,320]])

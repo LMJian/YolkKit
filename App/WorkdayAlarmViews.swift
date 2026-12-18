@@ -241,7 +241,7 @@ struct WorkdayAlarmHome: View {
 
     private func alarmToggle(_ rule: WorkdayAlarmRule) -> some View {
         Toggle("启用 \(rule.timeText) 闹钟", isOn: Binding(
-            get: { rule.enabled }, set: { enabled in Task { await model.toggle(rule, enabled: enabled) } }))
+            get: { rule.enabled }, set: { enabled in Task { await model.updateRule(rule.id) { $0.enabled = enabled } } }))
             .disabled(model.busy)
             .accessibilityIdentifier("alarm.toggle.\(rule.id.uuidString)")
     }
@@ -433,10 +433,8 @@ private struct WorkdayAlarmPreview: View {
             }
     }
     private func adjust(_ day: String, to value: Bool?) {
-        guard var rule else { return }
-        rule.exceptions[day] = value
         selectedDay = nil
-        Task { _ = await model.save(rule) }
+        Task { await model.updateRule(ruleID) { $0.exceptions[day] = value } }
     }
 }
 
@@ -486,6 +484,7 @@ private struct WorkdayCalendarDataView: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 if let message = model.updateMessage { Text(message).font(.subheadline).accessibilityIdentifier("alarm.calendar.result") }
+                if model.busy { ProgressView("正在核对未来闹钟…") }
             } footer: {
                 Text("自动检查仅在进入调休闹钟后进行，每天最多一次成功检查。版本更新也可携带新年度；未获得的新年度会显示待更新。")
             }

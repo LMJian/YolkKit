@@ -202,18 +202,19 @@ private final class ScrollSampleState: @unchecked Sendable {
     func consume(_ buffer: CMSampleBuffer) throws {
         guard let archive, CMSampleBufferIsValid(buffer), CMSampleBufferDataIsReady(buffer) else { return }
         let time = CMSampleBufferGetPresentationTimeStamp(buffer).seconds
-        guard archive.accepts(pts: time, hostForeground: ScrollHostVisibility.shared.isForeground) else { return }
+        guard !archive.paused, !ScrollHostVisibility.shared.isForeground,
+              let pixels = CMSampleBufferGetImageBuffer(buffer) else { return }
         let info = (CMSampleBufferGetSampleAttachmentsArray(buffer, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]])?.first
         if let raw = info?[.status] as? Int, let status = SCFrameStatus(rawValue: raw), status != .complete && status != .started { return }
-        try autoreleasepool {
-            guard let pixels = CMSampleBufferGetImageBuffer(buffer) else { return }
-            if let raw = info?[.videoOrientation] as? NSNumber,
-               let value = CGImagePropertyOrientation(rawValue: raw.uint32Value) { orientation = value }
-            let image = CIImage(cvPixelBuffer: pixels).oriented(orientation)
-            guard let cg = context.createCGImage(image, from: image.extent),
-                  let jpeg = UIImage(cgImage: cg).jpegData(compressionQuality: 0.9) else { throw ScrollStitchError.storageFailure }
-            try archive.append(jpeg: jpeg, size: PixelSize(width: cg.width, height: cg.height), pts: time,
-                               videoOrientation: orientation.rawValue)
+        if let raw = info?[.videoOrientation] as? NSNumber,
+           let value = CGImagePropertyOrientation(rawValue: raw.uint32Value) { orientation = value }
+        try archive.append(pts: time, videoOrientation: orientation.rawValue, hostForeground: false) { [context, orientation] in
+            try autoreleasepool {
+                let image = CIImage(cvPixelBuffer: pixels).oriented(orientation)
+                guard let cg = context.createCGImage(image, from: image.extent),
+                      let jpeg = UIImage(cgImage: cg).jpegData(compressionQuality: 0.9) else { throw ScrollStitchError.storageFailure }
+                return (jpeg, try PixelSize(width: cg.width, height: cg.height))
+            }
         }
     }
 }

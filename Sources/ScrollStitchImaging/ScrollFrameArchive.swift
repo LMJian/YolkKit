@@ -20,7 +20,10 @@ public final class ScrollFrameArchive: @unchecked Sendable {
     private let directory: URL
     private let preprocessor = FramePreprocessor()
     private var input: ScrollFrameInput
-    private var lastPTS: Double?
+    private var lastFrame: FrameRecord?
+    // Keep at most one unencoded buffer between regular samples. Dropping a
+    // superseded buffer must not trigger a JPEG conversion or a disk write.
+    private var pending: (pts: Double, orientation: UInt32, encode: () throws -> (Data, PixelSize))?
     private var bytes = 0
     private var sealed = false
     private var frameWriteFailed = false
@@ -36,15 +39,37 @@ public final class ScrollFrameArchive: @unchecked Sendable {
         try captureWriteJSON(input, to: directory.appendingPathComponent("scroll-frames.json"))
     }
 
-    public func accepts(pts: Double, hostForeground: Bool) -> Bool {
-        !sealed && !paused && !hostForeground && pts.isFinite && pts >= 0 &&
-            (lastPTS == nil || pts - lastPTS! >= 0.25)
-    }
-
     @discardableResult
     public func append(jpeg: Data, size: PixelSize, pts: Double, videoOrientation: UInt32 = 1,
                        hostForeground: Bool = false) throws -> Bool {
-        guard accepts(pts: pts, hostForeground: hostForeground) else { return false }
+        try append(pts: pts, videoOrientation: videoOrientation, hostForeground: hostForeground) { (jpeg, size) }
+    }
+
+    @discardableResult
+    func append(pts: Double, videoOrientation: UInt32, hostForeground: Bool,
+                encode: @escaping () throws -> (Data, PixelSize)) throws -> Bool {
+        guard !sealed, !paused, !hostForeground, pts.isFinite, pts >= 0,
+              pts > (pending?.pts ?? lastFrame?.monotonicPTS ?? -1) else { return false }
+        if let lastFrame, pts - lastFrame.monotonicPTS < 0.25 {
+            pending = (pts, videoOrientation, encode)
+            return false
+        }
+        pending = nil
+        let (jpeg, size) = try encode()
+        try write(jpeg, size: size, pts: pts, orientation: videoOrientation)
+        return true
+    }
+
+    private func flushPending() throws {
+        guard let pending else { return }
+        self.pending = nil
+        let (jpeg, size) = try pending.encode()
+        if let lastFrame, lastFrame.orientation == Int(pending.orientation),
+           lastFrame.asset.sha256 == TaskStore.digest(data: jpeg) { return }
+        try write(jpeg, size: size, pts: pending.pts, orientation: pending.orientation)
+    }
+
+    private func write(_ jpeg: Data, size: PixelSize, pts: Double, orientation: UInt32) throws {
         guard bytes + jpeg.count <= CaptureStorageBudget.materialBudget else { throw ScrollStitchError.budgetExceeded }
         if frameCount % 16 == 0 {
             let available = try directory.resourceValues(forKeys: [.volumeAvailableCapacityKey]).volumeAvailableCapacity
@@ -53,10 +78,9 @@ public final class ScrollFrameArchive: @unchecked Sendable {
         // Pixels are already upright. Preserve the stream orientation only to
         // distinguish layout changes that keep the same pixel dimensions.
         let frame = try store.appendCapturedFrame(taskID: taskID, owner: owner, jpeg: jpeg, size: size,
-                                                  pts: pts, orientation: Int(videoOrientation))
-        lastPTS = pts; frameCount += 1; bytes += jpeg.count
+                                                  pts: pts, orientation: Int(orientation))
+        lastFrame = frame; frameCount += 1; bytes += jpeg.count
         preprocessor.enqueue(jpeg, for: try frame.asset.path.resolved(in: directory), options: input.options)
-        return true
     }
 
     @discardableResult
@@ -65,8 +89,8 @@ public final class ScrollFrameArchive: @unchecked Sendable {
         var next = input
         if paused {
             if frameCount > (next.segmentStarts.last ?? 0) { next.segmentStarts.append(frameCount) }
-            lastPTS = nil
-        }
+            lastFrame = nil
+        } else { try flushPending() }
         try next.validate(frameCount: frameCount)
         try captureWriteJSON(next, to: directory.appendingPathComponent("scroll-frames.json"))
         input = next; paused.toggle()
@@ -82,9 +106,15 @@ public final class ScrollFrameArchive: @unchecked Sendable {
 
     public func finish(complete: Bool) throws {
         sealed = true
-        input.complete = complete && !frameWriteFailed && frameCount > 0
+        var failure: Error?
+        if complete && !frameWriteFailed {
+            do { try flushPending() } catch { failure = error }
+        }
+        pending = nil
+        input.complete = complete && !frameWriteFailed && failure == nil && frameCount > 0
         try input.validate(frameCount: frameCount)
         try captureWriteJSON(input, to: directory.appendingPathComponent("scroll-frames.json"))
         try store.finishCapture(taskID: taskID, owner: owner, reason: input.complete ? .userStopped : .unknown)
+        if let failure { throw failure }
     }
 }

@@ -6,6 +6,52 @@ import ScrollStitchCore
 @testable import ScrollStitchImaging
 
 final class VerticalCardCaptureTests: XCTestCase {
+    func testMovingScrollIndicatorUsesCleanMarginWithoutErasingStationaryContent() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let width = 320, height = 640
+        func frame(_ index: Int, thumbTop: Int?) throws -> URL {
+            let image = try XCTUnwrap(CGContext(data: nil, width: width, height: height,
+                bitsPerComponent: 8, bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+            image.setFillColor(gray: 0.95, alpha: 1)
+            image.fill(CGRect(x: 0, y: 0, width: width, height: height))
+            for y in stride(from: 60, to: 556, by: 4) {
+                let row = (y + index * 120) / 4
+                for x in stride(from: 0, to: width - 48, by: 4) {
+                    let hash = UInt32(truncatingIfNeeded: row * 73856093 ^ x * 19349663) &* 1274126177
+                    image.setFillColor(gray: CGFloat(hash >> 24) / 255, alpha: 1)
+                    image.fill(CGRect(x: x, y: height - y - 4, width: 4, height: 4))
+                }
+            }
+            if let top = thumbTop {
+                image.setFillColor(gray: 0.62, alpha: 1)
+                image.fill(CGRect(x: width - 18, y: height - top - 180, width: 9, height: 180))
+            }
+            let url = root.appendingPathComponent("\(index)-\(thumbTop ?? 0).jpg")
+            let writer = try XCTUnwrap(CGImageDestinationCreateWithURL(url as CFURL, "public.jpeg" as CFString, 1, nil))
+            CGImageDestinationAddImage(writer, try XCTUnwrap(image.makeImage()),
+                [kCGImageDestinationLossyCompressionQuality: 0.9] as CFDictionary)
+            XCTAssertTrue(CGImageDestinationFinalize(writer))
+            return url
+        }
+        let opening = try frame(0, thumbTop: nil), middle = try frame(1, thumbTop: 300)
+        for top in [300, 350] {
+            let result = try FrameStitcher().stitch(
+                frameURLs: [opening, middle, try frame(2, thumbTop: top)], sessionURL: root)
+            let image = try ImageDecoder.normalized(XCTUnwrap(result.outputURLs.first))
+            XCTAssertEqual(image.width, width)
+            XCTAssertEqual(image.height, 832)
+            let pixels = try FrameRaster(image: image)
+            for offset in [120, 240] {
+                let line = pixels.luma(width - 13, offset + 430 - 48)
+                if top == 300 { XCTAssertLessThan(line, 180, "Fixed edge decoration must survive") }
+                else { XCTAssertGreaterThan(line, 230, "Moving thumb leaked into the stitched image") }
+            }
+        }
+    }
+
     func testPastelCardsPreserveEveryRow() async throws {
         let scale = 3
         let width = 402 * scale, height = 874 * scale, header = 160 * scale, footer = 20 * scale
