@@ -43,7 +43,7 @@ struct ScrollLiveActivity: Widget {
                 Label("皮蛋",systemImage:"viewfinder").font(.headline)
                 Text(context.state.message)
                 actions(context.state)
-            }.padding().activityBackgroundTint(Color.black).activitySystemActionForegroundColor(.white)
+            }.padding()
         } dynamicIsland: { context in
             DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) { Image(systemName:"viewfinder").accessibilityLabel("皮蛋") }
@@ -51,18 +51,31 @@ struct ScrollLiveActivity: Widget {
                 DynamicIslandExpandedRegion(.center) {
                     VStack(spacing: 4) {
                         Text("皮蛋").font(.headline).lineLimit(1)
-                        Text(context.state.message).font(.caption).lineLimit(2)
+                        Text(context.state.message).font(.caption.weight(.medium)).lineLimit(2)
                     }
                 }
                 DynamicIslandExpandedRegion(.bottom) { actions(context.state) }
             } compactLeading: {
-                Image(systemName:"viewfinder").foregroundStyle(context.state.paused ? .orange:.red)
+                Image(systemName:"viewfinder").accessibilityLabel("皮蛋")
             } compactTrailing: {
-                Text(context.state.paused ? "已暂停" : context.state.recording ? "录制中" : "整理中")
-                    .font(.caption2)
-            } minimal: { Image(systemName:"viewfinder") }
+                statusIcon(context.state)
+            } minimal: { statusIcon(context.state) }
             .keylineTint(.white)
         }
+    }
+    private func statusIcon(_ state: ScrollActivityAttributes.ContentState) -> some View {
+        let symbol: String
+        switch state.phase {
+        case "choosing", "starting": symbol = "viewfinder"
+        case "recording": symbol = "record.circle"
+        case "paused": symbol = "pause.circle.fill"
+        case "sealing", "processing", "saving": symbol = "hourglass"
+        case "saved": symbol = "checkmark.circle.fill"
+        default: symbol = "exclamationmark.circle"
+        }
+        return Image(systemName: symbol).resizable().scaledToFit().frame(width: 18, height: 18)
+            .foregroundStyle(state.recording ? Color.red : state.paused ? Color.orange : Color.primary)
+            .accessibilityLabel("皮蛋，\(state.message)")
     }
     @ViewBuilder private func actions(_ state:ScrollActivityAttributes.ContentState) -> some View {
         if state.recording || state.paused {

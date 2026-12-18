@@ -14,9 +14,13 @@ final class CapturePipelineTests: XCTestCase {
         let value=UInt32(truncatingIfNeeded:block) &* 1274126177
         return [UInt8(truncatingIfNeeded:value>>16),UInt8(truncatingIfNeeded:value>>8),UInt8(truncatingIfNeeded:value),255]
     }
-    private func image(_ offset:Int) throws -> CGImage {
+    private func image(_ offset:Int, expandedActivity: Bool = false) throws -> CGImage {
         var bytes=[UInt8]();bytes.reserveCapacity(width*height*4)
         for y in 0..<height { for x in 0..<width {
+            if expandedActivity, (12..<124).contains(y), (16..<width-16).contains(x) {
+                bytes += (64..<96).contains(y) && (150..<218).contains(x) ? [235, 40, 40, 255] : [0, 0, 0, 255]
+                continue
+            }
             bytes += y<bar || y>=height-bar ? [40,70,150,255]:pixel(y-bar+offset,x)
         }}
         let provider=try XCTUnwrap(CGDataProvider(data:Data(bytes) as CFData))
@@ -59,6 +63,17 @@ final class CapturePipelineTests: XCTestCase {
     }
     private func run(_ record: (TaskStore, UUID), cancelled: @escaping @Sendable () -> Bool = { false }) async throws -> CaptureResultSet {
         try await CapturePipeline.run(store: record.0, taskID: record.1, selectionFingerprint: fingerprint, cancelled: cancelled).result
+    }
+    private func recordFrames(_ images: [CGImage], halfTurnAt: Int? = nil) throws -> (TaskStore, UUID) {
+        let store = try storage(), pair = try store.beginCapture()
+        let archive = try ScrollFrameArchive(store: store, taskID: pair.0.taskID, owner: pair.1,
+            options: ScrollCaptureOptions(), topCropRatio: 0.075)
+        for (index, image) in images.enumerated() {
+            try archive.append(jpeg: jpeg(image), size: PixelSize(width: image.width, height: image.height),
+                               pts: Double(index) * 0.3, videoOrientation: index >= (halfTurnAt ?? images.count) ? 3 : 1)
+        }
+        try archive.finish(complete: true)
+        return (store, pair.0.taskID)
     }
     private func output(_ set: CaptureResultSet, store: TaskStore) throws -> CGImage {
         let page = try XCTUnwrap(set.pages.first)
@@ -203,6 +218,68 @@ final class CapturePipelineTests: XCTestCase {
         XCTAssertFalse(set.gaps.isEmpty)
         let snapshot = try capture.0.captureSnapshot(taskID: capture.1, verifyFiles: true)
         XCTAssertEqual(snapshot.frames.count, 4)
+    }
+    func testPausedShortScrollMatchesTwoFrameCapture() async throws {
+        let clean = try record([[0, 160]])
+        let paused = try record([[0, 0, 160, 160, 160]])
+        let expected = try await run(clean)
+        let actual = try await run(paused)
+        XCTAssertTrue(expected.readyForPhotoSave)
+        XCTAssertEqual(actual.status, .complete)
+        XCTAssertEqual(actual.pages.first?.result.sha256, expected.pages.first?.result.sha256)
+    }
+    func testLongPauseBetweenScrollsPreservesTheWholeJourney() async throws {
+        let clean = try record([[0, 160, 320]])
+        let paused = try record([[0] + Array(repeating: 160, count: 10) + [320]])
+        let expected = try await run(clean)
+        let actual = try await run(paused)
+        XCTAssertTrue(expected.readyForPhotoSave)
+        XCTAssertEqual(actual.status, .complete)
+        XCTAssertEqual(actual.pages.map { $0.result.sha256 }, expected.pages.map { $0.result.sha256 })
+        XCTAssertEqual(try paused.0.captureSnapshot(taskID: paused.1, verifyFiles: true).frames.count, 12)
+    }
+    func testExpandedActivityOverLastViewportDoesNotCreateAGap() async throws {
+        let clean = try record([[0, 160, 320]])
+        let covered = try image(320, expandedActivity: true)
+        XCTAssertGreaterThan(CaptureOverlayDetector.inspect(covered).coveredTopRatio, 0.15)
+        let capture = try recordFrames([image(0), image(160), image(320), covered])
+        let expected = try await run(clean)
+        let actual = try await run(capture)
+        XCTAssertTrue(expected.readyForPhotoSave)
+        XCTAssertEqual(actual.status, .complete)
+        XCTAssertEqual(actual.pages.first?.result.sha256, expected.pages.first?.result.sha256)
+        let short = try recordFrames([image(0), image(160), image(160, expandedActivity: true)])
+        let shortResult = try await run(short)
+        XCTAssertEqual(shortResult.pages.first?.result.size.height, 752)
+        let gap = try recordFrames([image(0), image(160), image(320), image(10_000, expandedActivity: true)])
+        let incomplete = try await run(gap)
+        XCTAssertEqual(incomplete.status, .recoverableFailure)
+        XCTAssertTrue(incomplete.pages.isEmpty)
+    }
+    func testRecordedSizeChangesProduceIndependentNativePages() async throws {
+        let normal = try [image(0), image(160), image(320)]
+        let narrow = try normal.map { try XCTUnwrap($0.cropping(to: CGRect(x: 0, y: 0, width: width - 16, height: height))) }
+        let capture = try recordFrames(normal + narrow + [normal[0]])
+        let result = try await run(capture)
+        XCTAssertEqual(result.status, .complete)
+        XCTAssertEqual(result.pages.map { $0.result.size.width }, [width, width - 16, width])
+        XCTAssertEqual(result.pages.map { $0.result.size.height }, [912, 912, 592])
+        let changed = try XCTUnwrap(image(10_000).cropping(to: CGRect(x: 0, y: 0, width: width - 16, height: height)))
+        let invalid = try recordFrames(normal + narrow + [changed])
+        let failed = try await run(invalid)
+        XCTAssertEqual(failed.status, .recoverableFailure)
+        XCTAssertTrue(failed.pages.isEmpty)
+        XCTAssertEqual(try invalid.0.captureSnapshot(taskID: invalid.1, verifyFiles: true).frames.count, 7)
+    }
+    func testHalfTurnDoesNotMergeSameSizeViewports() async throws {
+        let normal = try [image(0), image(160), image(320)]
+        let capture = try recordFrames(normal + normal, halfTurnAt: normal.count)
+        let snapshot = try capture.0.captureSnapshot(taskID: capture.1)
+        XCTAssertEqual(snapshot.frames.map(\.orientation), [1, 1, 1, 3, 3, 3])
+        let result = try await run(capture)
+        XCTAssertEqual(result.status, .complete)
+        XCTAssertEqual(result.pages.map { $0.result.size.height }, [912, 912])
+        XCTAssertEqual(result.pages.first?.result.sha256, result.pages.last?.result.sha256)
     }
     func testHorizontalTallFixedHeaderIsRenderedOnlyOnce() async throws {
         let w=390,h=844,shift=120,header=340,footer=180

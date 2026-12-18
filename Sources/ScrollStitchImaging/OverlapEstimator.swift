@@ -42,23 +42,12 @@ struct ShiftEstimate: Equatable {
     let confidence: Double
 }
 
-struct ScrollSequenceSelection: Equatable {
-    let startIndex: Int
-    let endIndex: Int
-    let preferredShiftRows: Int
-}
-
-struct ScrollSequenceAnalysis {
-    let selection: ScrollSequenceSelection
-    let comparisons: [ShiftComparison?]
-}
-
 struct ShiftComparison {
     let candidates: [(shift: Int, score: Double)]
     let frameHeight: Int
 
-    func estimate(preferredShiftRows: Int? = nil) -> ShiftEstimate? {
-        OverlapEstimator.chooseEstimate(from: self, preferredShiftRows: preferredShiftRows)
+    func estimate() -> ShiftEstimate? {
+        OverlapEstimator.chooseEstimate(from: self)
     }
 }
 
@@ -66,9 +55,9 @@ struct VerticalShiftComparison {
     let downward: ShiftComparison?
     let upward: ShiftComparison?
 
-    func estimate(preferredShiftRows: Int? = nil) -> ShiftEstimate? {
-        let down = downward?.estimate(preferredShiftRows: preferredShiftRows)
-        let up = upward?.estimate(preferredShiftRows: preferredShiftRows)
+    func estimate() -> ShiftEstimate? {
+        let down = downward?.estimate()
+        let up = upward?.estimate()
         switch (down, up) {
         case (nil, nil): return nil
         case (let value?, nil): return value
@@ -86,13 +75,14 @@ struct VerticalShiftComparison {
 }
 
 struct BidirectionalScrollAnalysis {
-    let selection: ScrollSequenceSelection
+    let startIndex: Int
     let comparisons: [VerticalShiftComparison?]
 }
 
 enum BidirectionalScrollSelector {
     private struct Edge {
         let index: Int
+        let transition: Int
         let estimate: ShiftEstimate
     }
 
@@ -100,18 +90,26 @@ enum BidirectionalScrollSelector {
         guard frames.count >= 2 else { return nil }
         var comparisons = [VerticalShiftComparison?](repeating: nil, count: frames.count)
         var edges: [Edge] = []
+        var transitions = 0
         for index in 1..<frames.count {
+            guard frames[index - 1].pixels != frames[index].pixels else { continue }
+            transitions += 1
             guard OverlapEstimator.meanAbsoluteDifference(frames[index - 1], frames[index]) >= 2.6 else { continue }
             let comparison = OverlapEstimator.compareVertical(from: frames[index - 1], to: frames[index])
             comparisons[index] = comparison
-            if let estimate = comparison.estimate() { edges.append(Edge(index: index, estimate: estimate)) }
+            if let estimate = comparison.estimate() {
+                edges.append(Edge(index: index, transition: transitions, estimate: estimate))
+            }
         }
-        // Two agreeing motions reject one app-switch animation. A genuinely
-        // two-frame recording is allowed and still receives pixel refinement.
-        let minimumEdges = frames.count == 2 ? 1 : 2
+        // Exact repeats while stationary do not turn a two-viewport
+        // capture into a multi-transition sequence. Any other transition
+        // still requires a second supporting edge to reject app switches.
+        let minimumEdges = transitions == 1 ? 1 : 2
+        // A stationary pause consumes no transition gap. Keep the original
+        // indices for registration, including every frame held during a pause.
         var clusters: [[Edge]] = []
         for edge in edges {
-            if let last = clusters.last?.last, edge.index - last.index <= 7 {
+            if let last = clusters.last?.last, edge.transition - last.transition <= 7 {
                 clusters[clusters.count - 1].append(edge)
             } else { clusters.append([edge]) }
         }
@@ -120,134 +118,16 @@ enum BidirectionalScrollSelector {
         }) else { return nil }
         while best.count >= 3 {
             let typical = median(best.dropFirst().map { abs($0.estimate.rows) })
-            if best[1].index - best[0].index > 3
+            if best[1].transition - best[0].transition > 3
                 || abs(abs(best[0].estimate.rows) - typical) > max(4, typical) {
                 best.removeFirst()
             } else { break }
         }
-        return BidirectionalScrollAnalysis(
-            selection: ScrollSequenceSelection(
-                startIndex: best[0].index - 1, endIndex: best.last!.index,
-                preferredShiftRows: median(best.map { abs($0.estimate.rows) })
-            ), comparisons: comparisons
-        )
+        return BidirectionalScrollAnalysis(startIndex: best[0].index - 1, comparisons: comparisons)
     }
 
     private static func distance(_ edges: [Edge]) -> Int { edges.reduce(0) { $0 + abs($1.estimate.rows) } }
     private static func median(_ values: [Int]) -> Int { values.sorted()[values.count / 2] }
-}
-
-enum ScrollSequenceSelector {
-    private struct Edge {
-        let currentIndex: Int
-        let estimate: ShiftEstimate
-    }
-
-    /// Finds the sustained vertical-scroll portion of a screen recording.
-    /// Frames captured while the broadcast sheet closes, while the user switches
-    /// apps, and after scrolling stops are deliberately left outside the result.
-    static func select(from frames: [GrayFrame]) -> ScrollSequenceSelection? {
-        analyze(frames: frames)?.selection
-    }
-
-    static func analyze(frames: [GrayFrame]) -> ScrollSequenceAnalysis? {
-        guard frames.count >= 3 else { return nil }
-
-        // Both selection passes score exactly the same adjacent images. Retain
-        // their candidate scores and only reapply the continuity preference.
-        var comparisons = [ShiftComparison?](repeating: nil, count: frames.count)
-        for index in 1..<frames.count {
-            guard OverlapEstimator.meanAbsoluteDifference(frames[index - 1], frames[index]) >= 2.6 else {
-                continue
-            }
-            comparisons[index] = OverlapEstimator.compare(from: frames[index - 1], to: frames[index])
-        }
-        let rawEdges = motionEdges(in: comparisons, preferredShiftRows: nil)
-        guard rawEdges.count >= 2 else { return nil }
-        let rawPreferred = median(rawEdges.map { $0.estimate.rows })
-        let stabilizedEdges = motionEdges(in: comparisons, preferredShiftRows: rawPreferred)
-        guard stabilizedEdges.count >= 2 else { return nil }
-
-        let preferred = median(stabilizedEdges.map { $0.estimate.rows })
-        let minimumCompatible = max(1, preferred / 4)
-        let maximumCompatible = max(minimumCompatible + 1, preferred * 4)
-        let compatible = stabilizedEdges.filter {
-            $0.estimate.rows >= minimumCompatible && $0.estimate.rows <= maximumCompatible
-        }
-        guard compatible.count >= 2 else { return nil }
-
-        // At the capture cadence, six missing edges are roughly 1.5 seconds.
-        // That tolerates finger repositioning and a dynamic ad frame, while still
-        // separating an app-switch animation from the real scrolling session.
-        let maximumGap = 7
-        var clusters: [[Edge]] = []
-        for edge in compatible {
-            if let last = clusters.last?.last,
-               edge.currentIndex - last.currentIndex <= maximumGap {
-                clusters[clusters.count - 1].append(edge)
-            } else {
-                clusters.append([edge])
-            }
-        }
-
-        guard var best = clusters
-            .filter({ $0.count >= 2 })
-            .max(by: { clusterRank($0) < clusterRank($1) }) else {
-            return nil
-        }
-
-        // A single vertical-looking transition frame can occur while changing
-        // apps. Do not let that weak prelude become the first image of the result.
-        while best.count >= 3 {
-            let first = best[0]
-            let second = best[1]
-            let remainingMedian = median(best.dropFirst().map { $0.estimate.rows })
-            let deviation = abs(first.estimate.rows - remainingMedian)
-            let weakPrelude = second.currentIndex - first.currentIndex > 3
-                || deviation > max(4, remainingMedian)
-            if weakPrelude {
-                best.removeFirst()
-            } else {
-                break
-            }
-        }
-
-        guard let first = best.first, let last = best.last else { return nil }
-        return ScrollSequenceAnalysis(
-            selection: ScrollSequenceSelection(
-                startIndex: max(0, first.currentIndex - 1),
-                endIndex: last.currentIndex,
-                preferredShiftRows: median(best.map { $0.estimate.rows })
-            ),
-            comparisons: comparisons
-        )
-    }
-
-    private static func motionEdges(
-        in comparisons: [ShiftComparison?],
-        preferredShiftRows: Int?
-    ) -> [Edge] {
-        var result: [Edge] = []
-        for currentIndex in 1..<comparisons.count {
-            guard let estimate = comparisons[currentIndex]?.estimate(
-                    preferredShiftRows: preferredShiftRows
-                  ) else { continue }
-            result.append(Edge(currentIndex: currentIndex, estimate: estimate))
-        }
-        return result
-    }
-
-    private static func clusterRank(_ cluster: [Edge]) -> Double {
-        let supportedDistance = cluster.reduce(0.0) {
-            $0 + Double($1.estimate.rows) * (0.65 + $1.estimate.confidence)
-        }
-        return Double(cluster.count) * 10_000 + supportedDistance
-    }
-
-    private static func median<S: Sequence>(_ values: S) -> Int where S.Element == Int {
-        let sorted = values.sorted()
-        return sorted[sorted.count / 2]
-    }
 }
 
 enum OverlapEstimator {
@@ -256,10 +136,6 @@ enum OverlapEstimator {
             downward: compare(from: previous, to: current),
             upward: compare(from: current, to: previous)
         )
-    }
-
-    static func estimateVerticalShift(from previous: GrayFrame, to current: GrayFrame) -> ShiftEstimate? {
-        compareVertical(from: previous, to: current).estimate()
     }
 
     static func refineVerticalShift(
@@ -274,16 +150,6 @@ enum OverlapEstimator {
                 from: current, to: previous, around: -estimatedRows, searchRadius: searchRadius
               ) else { return nil }
         return ShiftEstimate(rows: -result.rows, score: result.score, confidence: result.confidence)
-    }
-
-    static func estimateDownwardShift(
-        from previous: GrayFrame,
-        to current: GrayFrame,
-        maximumShiftRatio: Double = 0.78,
-        preferredShiftRows: Int? = nil
-    ) -> ShiftEstimate? {
-        compare(from: previous, to: current, maximumShiftRatio: maximumShiftRatio)?
-            .estimate(preferredShiftRows: preferredShiftRows)
     }
 
     static func compare(
@@ -460,24 +326,9 @@ enum OverlapEstimator {
         return regional * 0.80 + global * 0.20
     }
 
-    fileprivate static func chooseEstimate(
-        from comparison: ShiftComparison,
-        preferredShiftRows: Int?
-    ) -> ShiftEstimate? {
+    fileprivate static func chooseEstimate(from comparison: ShiftComparison) -> ShiftEstimate? {
         let candidates = comparison.candidates
-        guard let rawBest = candidates.min(by: { $0.score < $1.score }) else {
-            return nil
-        }
-        let best: (shift: Int, score: Double)
-        if let preferredShiftRows, preferredShiftRows > 0 {
-            let preferred = Double(preferredShiftRows)
-            best = candidates.min { lhs, rhs in
-                adjustedScore(lhs, preferred: preferred)
-                    < adjustedScore(rhs, preferred: preferred)
-            } ?? rawBest
-        } else {
-            best = rawBest
-        }
+        guard let best = candidates.min(by: { $0.score < $1.score }) else { return nil }
 
         let separatedScores = candidates
             .filter { abs($0.shift - best.shift) > max(2, comparison.frameHeight / 80) }
@@ -492,15 +343,6 @@ enum OverlapEstimator {
         }
 
         return ShiftEstimate(rows: best.shift, score: best.score, confidence: confidence)
-    }
-
-    private static func adjustedScore(
-        _ candidate: (shift: Int, score: Double),
-        preferred: Double
-    ) -> Double {
-        let deviation = abs(Double(candidate.shift) - preferred) / max(preferred, 1)
-        let continuityPenalty = min(0.35, deviation * 0.18)
-        return candidate.score * (1 + continuityPenalty)
     }
 
     static func meanAbsoluteDifference(_ lhs: GrayFrame, _ rhs: GrayFrame) -> Double {

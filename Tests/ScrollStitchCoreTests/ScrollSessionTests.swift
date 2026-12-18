@@ -59,10 +59,7 @@ final class ScrollSessionTests:XCTestCase {
         XCTAssertEqual(try library.sessions().count,2)
         withExtendedLifetime([owner,secondOwner]) {}
     }
-    func testRecoveryRequiresBothCompleteInputAndEndedSnapshot() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let library = try ScrollLibrary(root: root)
+    private func pendingSeal(in library: ScrollLibrary) throws -> (ScrollSession, TaskStore, FileLease) {
         let (created, store, owner) = try library.begin(axis: .vertical)
         var session = created
         try session.apply(.selected)
@@ -77,18 +74,46 @@ final class ScrollSessionTests:XCTestCase {
         var input = try ScrollFrameInput(options: .init(), topCropRatio: 0)
         input.complete = true
         try JSONEncoder().encode(input).write(to: path)
+        return (session, store, owner)
+    }
+    func testRecoveryRequiresBothCompleteInputAndEndedSnapshot() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = try ScrollLibrary(root: root)
+        let (session, store, owner) = try pendingSeal(in: library)
         var halfSealed = try XCTUnwrap(library.sessions().first)
-        try halfSealed.recover(from: store, hasResult: false, hasUncertainPhotoWrite: false)
+        try halfSealed.recover(from: store)
         XCTAssertEqual(halfSealed.phase, .interrupted)
 
         try store.finishCapture(taskID: session.taskID, owner: owner, reason: .userStopped)
         var sealed = try XCTUnwrap(library.sessions().first)
-        try sealed.recover(from: store, hasResult: false, hasUncertainPhotoWrite: false)
+        try sealed.recover(from: store)
         XCTAssertEqual(sealed.phase, .processing)
-        var uncertain = try XCTUnwrap(library.sessions().first)
-        try uncertain.recover(from: store, hasResult: true, hasUncertainPhotoWrite: true)
-        XCTAssertEqual(uncertain.phase, .saveUncertain)
+        try sealed.recover(from: store)
+        XCTAssertEqual(sealed.phase, .processing)
         withExtendedLifetime(owner) {}
+    }
+    func testSealedCaptureWithUnconfirmedPhotoWriteCannotBeRebuilt() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = try ScrollLibrary(root: root)
+        do {
+            let (initial, store, owner) = try pendingSeal(in: library)
+            var session = initial
+            let directory = try store.taskDirectory(session.taskID)
+            try store.finishCapture(taskID: session.taskID, owner: owner, reason: .userStopped)
+            let page = String(repeating: "a", count: 64)
+            let ledger = PhotoSaveLedger(records: [page: PhotoSaveRecord(resultID: page, phase: .writing)])
+            try JSONEncoder().encode(ledger).write(to: directory.appendingPathComponent("photo-save-v1.json"))
+            XCTAssertThrowsError(try session.recover(from: store)) {
+                XCTAssertEqual($0 as? ScrollStitchError, .resourceBusy)
+            }
+            XCTAssertEqual(session.phase, .sealing)
+            withExtendedLifetime(owner) {}
+        }
+        var session = try XCTUnwrap(library.sessions().first)
+        try session.recover(from: library.store(for: session.id))
+        XCTAssertEqual(session.phase, .saveUncertain)
     }
 
     func testDamagedHistoryRequiresEndedCaptureAndReleasedOwner() throws {

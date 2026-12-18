@@ -62,22 +62,62 @@ public struct ScrollSession: Codable, Equatable, Sendable, Identifiable {
             phase = hasUncertainPhotoWrite ? .saveUncertain : (hasResult ? .saving : .processing)
         }
     }
-    mutating func recover(from store: TaskStore, hasResult: Bool, hasUncertainPhotoWrite: Bool) throws {
-        if phase == .sealing, (try? store.hasSealedScrollInput(taskID: taskID)) == true {
-            try apply(.inputSealed)
+
+    mutating func recover(from store: TaskStore) throws {
+        guard phase.unfinished else { return }
+        do {
+            if phase.capturing {
+                guard phase == .sealing, try store.hasSealedScrollInput(taskID: taskID) else {
+                    phase = .interrupted
+                    return
+                }
+            }
+            phase = try recoveryPhase(in: store)
+        } catch {
+            // Isolate damaged output only after confirming the writer stopped.
+            // A temporary read failure or a busy owner must leave recovery pending.
+            switch error {
+            case ResultExportError.unconfirmedWrite, ResultExportError.invalidResult,
+                 ScrollStitchError.corruptData, ScrollStitchError.invalidDimensions, is DecodingError,
+                 CocoaError.fileReadNoSuchFile, CocoaError.fileNoSuchFile:
+                guard try store.hasStoppedCapture() else { throw error }
+                if phase == .saving || (error as? ResultExportError) == .unconfirmedWrite {
+                    phase = .saveUncertain
+                } else {
+                    try apply(.failed("截图记录不完整，现有素材已保留。可以重新开始截图。"))
+                }
+            default: throw error
+            }
         }
-        recover(hasResult: hasResult, hasUncertainPhotoWrite: hasUncertainPhotoWrite)
+    }
+
+    private func recoveryPhase(in store: TaskStore) throws -> ScrollPhase {
+        let lease = try store.acquireShareLease(taskID: taskID)
+        defer { withExtendedLifetime(lease) {} }
+        let records: [PhotoSaveRecord]
+        do { records = try store.capturePhotoRecords(taskID: taskID) }
+        catch ScrollStitchError.corruptData { throw ResultExportError.unconfirmedWrite }
+        guard !records.contains(where: { $0.phase == .writing }) else { throw ResultExportError.unconfirmedWrite }
+
+        let saved = Set(records.filter { $0.phase == .saved }.map(\.resultID))
+        guard let set = try store.captureResultSet(taskID: taskID, selectionFingerprint: selectionFingerprint),
+              set.readyForPhotoSave else {
+            guard saved.isEmpty, phase != .saving else { throw ResultExportError.unconfirmedWrite }
+            return .processing
+        }
+        // Only these exact pages can be skipped safely by PhotoExportController.
+        guard saved.isSubset(of: set.pages.map(\.result.id)) else { throw ResultExportError.unconfirmedWrite }
+        return .saving
     }
 
     func retrying(in store: TaskStore) throws -> ScrollSession? {
         guard [.permissionRequired, .failed, .interrupted].contains(phase) else {
             throw ScrollStitchError.staleOperation
         }
-        let result = try store.captureResultSet(taskID: taskID, selectionFingerprint: selectionFingerprint)
-        let hasResult = result?.readyForPhotoSave == true
-        guard try hasResult || store.hasSealedScrollInput(taskID: taskID) else { return nil }
+        let next = try recoveryPhase(in: store)
+        guard try next == .saving || store.hasSealedScrollInput(taskID: taskID) else { return nil }
         var retry = self
-        retry.phase = hasResult ? .saving : .processing
+        retry.phase = next
         retry.message = nil
         return retry
     }

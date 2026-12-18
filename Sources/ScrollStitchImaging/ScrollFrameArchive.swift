@@ -42,14 +42,18 @@ public final class ScrollFrameArchive: @unchecked Sendable {
     }
 
     @discardableResult
-    public func append(jpeg: Data, size: PixelSize, pts: Double, hostForeground: Bool = false) throws -> Bool {
+    public func append(jpeg: Data, size: PixelSize, pts: Double, videoOrientation: UInt32 = 1,
+                       hostForeground: Bool = false) throws -> Bool {
         guard accepts(pts: pts, hostForeground: hostForeground) else { return false }
         guard bytes + jpeg.count <= CaptureStorageBudget.materialBudget else { throw ScrollStitchError.budgetExceeded }
         if frameCount % 16 == 0 {
             let available = try directory.resourceValues(forKeys: [.volumeAvailableCapacityKey]).volumeAvailableCapacity
             if let available, available < jpeg.count + 64 * 1024 * 1024 { throw ScrollStitchError.storageFailure }
         }
-        let frame = try store.appendCapturedFrame(taskID: taskID, owner: owner, jpeg: jpeg, size: size, pts: pts)
+        // Pixels are already upright. Preserve the stream orientation only to
+        // distinguish layout changes that keep the same pixel dimensions.
+        let frame = try store.appendCapturedFrame(taskID: taskID, owner: owner, jpeg: jpeg, size: size,
+                                                  pts: pts, orientation: Int(videoOrientation))
         lastPTS = pts; frameCount += 1; bytes += jpeg.count
         preprocessor.enqueue(jpeg, for: try frame.asset.path.resolved(in: directory), options: input.options)
         return true

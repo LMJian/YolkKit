@@ -292,6 +292,7 @@ private final class TestAlarmSystem: WorkdayAlarmSystem {
     var failCancel = false, failRead = false, throwAfterWrite = false
     var beforeAuthorization: (() throws -> Void)?
     var beforeSchedule: (() throws -> Void)?
+    var failReadAfterCancel = false
     func requestAuthorization() async throws -> WorkdayAlarmAuthorization {
         requests += 1
         try beforeAuthorization?()
@@ -317,6 +318,7 @@ private final class TestAlarmSystem: WorkdayAlarmSystem {
         cancelCalls += 1
         if failCancel { throw WorkdayError.scheduling("cancel error") }
         stored.removeValue(forKey: id)
+        if failReadAfterCancel { failRead = true }
     }
 }
 
@@ -407,6 +409,46 @@ final class WorkdayEngineTests: XCTestCase {
         XCTAssertEqual(restored.state.owned.count, 1024)
         XCTAssertEqual(system.scheduleCalls, 0)
         XCTAssertEqual(system.cancelCalls, 0)
+    }
+
+    func testFullJournalReusesConfirmedCancellationsForReplacementInSameRefresh() async throws {
+        let root = try temporaryRoot(); defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("state"), system = TestAlarmSystem()
+        let engine = try saturatedEngine(file: file, system: system)
+        for item in engine.state.owned { system.stored[item.id] = .init(id: item.id) }
+        var edited = try XCTUnwrap(engine.state.rules.first)
+        edited.hour = 8
+        let now = date("2026-11-20")
+        let desired = try WorkdayPlanner.plan(rules: [edited], datasets: [:], now: now).occurrences
+        system.beforeSchedule = {
+            guard system.scheduleCalls == 0 else { return }
+            let persisted = try WorkdayAlarmEngine(file: file, system: system)
+            XCTAssertEqual(persisted.state.owned, desired)
+        }
+        let report = try await engine.reconcile(rules: [edited], datasets: [:], now: now)
+        XCTAssertEqual(system.cancelCalls, 1024)
+        XCTAssertEqual(system.scheduleCalls, desired.count)
+        XCTAssertTrue(report.issues.isEmpty)
+        XCTAssertEqual(report.confirmed.map(\.id), desired.map(\.id))
+        XCTAssertEqual(report.unconfirmedCount, 0)
+        XCTAssertEqual(engine.state.owned.count, desired.count)
+    }
+
+    func testFullJournalRetainsOwnershipIfCancellationReadbackFails() async throws {
+        let root = try temporaryRoot(); defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("state"), system = TestAlarmSystem()
+        let engine = try saturatedEngine(file: file, system: system)
+        let original = engine.state.owned
+        for item in original { system.stored[item.id] = .init(id: item.id) }
+        var edited = try XCTUnwrap(engine.state.rules.first)
+        edited.hour = 8
+        system.failReadAfterCancel = true
+        let report = try await engine.reconcile(rules: [edited], datasets: [:], now: date("2026-11-20"))
+        XCTAssertFalse(report.issues.isEmpty)
+        XCTAssertEqual(system.scheduleCalls, 0)
+        let restarted = try WorkdayAlarmEngine(file: file, system: system)
+        XCTAssertEqual(restarted.state.owned, original)
+        XCTAssertEqual(restarted.state.rules, [edited])
     }
 
     func testFullJournalDoesNotEvictOwnershipThatIsStillPresentInSystem() async throws {

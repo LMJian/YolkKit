@@ -146,9 +146,9 @@ public final class TaskStore: @unchecked Sendable {
                                orientation: orientation, now: now, fileExtension: "png")
     }
     public func appendCapturedFrame(taskID: UUID, owner: FileLease, jpeg: Data, size: PixelSize,
-                                    pts: Double, now: Date = Date()) throws -> FrameRecord {
+                                    pts: Double, orientation: Int = 1, now: Date = Date()) throws -> FrameRecord {
         try appendEncodedFrame(taskID: taskID, owner: owner, data: jpeg, size: size, pts: pts,
-                               orientation: 1, now: now, fileExtension: "jpg")
+                               orientation: orientation, now: now, fileExtension: "jpg")
     }
     private func appendEncodedFrame(taskID: UUID, owner: FileLease, data: Data, size: PixelSize,
                                      pts: Double, orientation: Int, now: Date, fileExtension: String) throws -> FrameRecord {
@@ -688,12 +688,22 @@ public final class TaskStore: @unchecked Sendable {
     }
     private func photoLedger(_ id: UUID) throws -> PhotoSaveLedger {
         let url=try taskDirectory(id).appendingPathComponent("photo-save-v1.json")
-        guard FileManager.default.fileExists(atPath:url.path) else { return PhotoSaveLedger() }
-        let value:PhotoSaveLedger=try Self.read(url)
+        let value: PhotoSaveLedger
+        do { value = try Self.read(url) }
+        catch CocoaError.fileReadNoSuchFile { return PhotoSaveLedger() }
         guard value.schemaVersion == 1, value.records.allSatisfy({ $0.key == $0.value.resultID }) else {
             throw ScrollStitchError.corruptData
         }
         return value
+    }
+    /// An export index can be missing or replaced. Its page IDs aren't a complete
+    /// account of earlier Photos operations for this capture.
+    func capturePhotoRecords(taskID: UUID) throws -> [PhotoSaveRecord] {
+        try transaction {
+            let task = try requireCurrent(taskID)
+            guard task.kind == .capture, !task.pendingCleanup else { throw ScrollStitchError.staleOperation }
+            return try Array(photoLedger(taskID).records.values)
+        }
     }
     public func photoSaveRecord(_ access: ResultAccess) throws -> PhotoSaveRecord? {
         try transaction {
@@ -748,9 +758,11 @@ public final class TaskStore: @unchecked Sendable {
     }
     private static func read<T: Decodable>(_ url: URL) throws -> T {
         guard url.resolvingSymlinksInPath().path == url.standardizedFileURL.path else { throw ScrollStitchError.invalidPath }
+        // Protected or temporarily unavailable files are not corrupt JSON.
+        let data = try Data(contentsOf: url)
         do {
             let decoder = JSONDecoder(); decoder.dateDecodingStrategy = .millisecondsSince1970
-            return try decoder.decode(T.self, from: Data(contentsOf: url))
+            return try decoder.decode(T.self, from: data)
         }
         catch let e as ScrollStitchError { throw e }
         catch { throw ScrollStitchError.corruptData }

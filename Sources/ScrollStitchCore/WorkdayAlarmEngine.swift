@@ -170,9 +170,13 @@ public final class WorkdayAlarmEngine {
             return $0.ringing || matchesDueOccurrence(occurrence, rule: rule, datasets: datasets, now: now)
         }.map(\.id))
         var cancelFailed = false
+        var obsoleteCancellations = Set<UUID>()
         for alarm in actual where canSchedule && oldOwned[alarm.id] != nil && !desiredIDs.contains(alarm.id)
             && !retained.contains(alarm.id) {
-            do { try system.cancel(alarm.id) }
+            do {
+                try system.cancel(alarm.id)
+                if !eligibleIDs.contains(alarm.id) { obsoleteCancellations.insert(alarm.id) }
+            }
             catch {
                 cancelFailed = true
                 issues.append("有旧闹钟未能取消，请重试：\(error.localizedDescription)")
@@ -187,9 +191,30 @@ public final class WorkdayAlarmEngine {
         var capacityReached = false
         if canSchedule && !cancelFailed {
             scheduleBatches: while !pending.isEmpty && !Task.isCancelled {
-                guard !batch.isEmpty else {
-                    issues.append("本机闹钟记录已满。系统已排的闹钟会保留，有空位时会继续补排。")
-                    break
+                if batch.isEmpty {
+                    var prepared = state
+                    // A rule edit can cancel an entire full journal. Reclaim only
+                    // confirmed removals, without dropping consumed future IDs.
+                    if prepared.owned.count == Self.ownershipLimit && !obsoleteCancellations.isEmpty {
+                        do {
+                            let remaining = Set(try system.alarms().map(\.id))
+                            prepared.owned.removeAll { obsoleteCancellations.contains($0.id) && !remaining.contains($0.id) }
+                            obsoleteCancellations.removeAll()
+                        } catch {
+                            issues.append("无法核对旧闹钟是否已取消，请重试：\(error.localizedDescription)")
+                            break
+                        }
+                    }
+                    batch = reserveBatch(pending, in: &prepared)
+                    guard !batch.isEmpty else {
+                        issues.append("本机闹钟记录已满。系统已排的闹钟会保留，有空位时会继续补排。")
+                        break
+                    }
+                    do { try WorkdayPersistence.write(prepared, to: file); state = prepared }
+                    catch {
+                        issues.append("暂时无法保存补排进度：\(error.localizedDescription)")
+                        break
+                    }
                 }
                 for item in batch where !state.completed.contains(item.id) {
                     guard !Task.isCancelled else { break scheduleBatches }
@@ -203,15 +228,7 @@ public final class WorkdayAlarmEngine {
                     }
                 }
                 pending = pending.dropFirst(batch.count)
-                guard !pending.isEmpty, !Task.isCancelled else { break }
-                var prepared = state
-                batch = reserveBatch(pending, in: &prepared)
-                guard !batch.isEmpty else { continue }
-                do { try WorkdayPersistence.write(prepared, to: file); state = prepared }
-                catch {
-                    issues.append("暂时无法保存补排进度：\(error.localizedDescription)")
-                    break
-                }
+                batch = []
             }
         }
         var confirmedIDs = Set<UUID>()

@@ -7,8 +7,8 @@ struct PrimaryActionStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label.font(.body.weight(.semibold)).frame(maxWidth:.infinity,minHeight:50)
             .padding(.horizontal,12).padding(.vertical,2)
-            .foregroundStyle(secondary ? Color.primary : Color.white)
-            .background(secondary ? Color(uiColor:.tertiarySystemFill) : Color.accentColor,in:RoundedRectangle(cornerRadius:14))
+            .foregroundStyle(secondary ? Color.primary : Color(uiColor: .systemBackground))
+            .background(secondary ? Color(uiColor:.tertiarySystemFill) : Color.primary,in:RoundedRectangle(cornerRadius:14))
             .opacity(enabled ? (configuration.isPressed ? 0.78 : 1) : 0.5)
             .contentShape(RoundedRectangle(cornerRadius:14))
     }
@@ -27,7 +27,7 @@ struct GuideStep: View {
     let number:Int, title:String, detail:String
     var body: some View {
         HStack(alignment:.top,spacing:14) {
-            Text("\(number)").font(.headline).foregroundStyle(.tint).frame(width:32,height:32)
+            Text("\(number)").font(.headline).padding(4).frame(minWidth:32,minHeight:32)
                 .background(Color.accentColor.opacity(0.1),in:Circle()).accessibilityHidden(true)
             VStack(alignment:.leading,spacing:7) { Text(title).font(.headline);Text(detail).font(.subheadline).foregroundStyle(.secondary) }
         }
@@ -101,7 +101,7 @@ struct ZoomableResult: UIViewRepresentable {
         view.setImage(image)
         if view.lastCommand != zoomCommand {
             let next=view.zoomScale*(zoomCommand>view.lastCommand ? 1.5 : 1/1.5)
-            view.setZoomScale(max(view.minimumZoomScale,min(view.maximumZoomScale,next)),animated:true)
+            view.setZoomScale(max(view.minimumZoomScale,min(view.maximumZoomScale,next)),animated: !UIAccessibility.isReduceMotionEnabled)
             view.lastCommand=zoomCommand
         }
     }
@@ -138,11 +138,12 @@ final class ResultScrollView: UIScrollView, UIScrollViewDelegate {
     }
     func viewForZooming(in scrollView:UIScrollView)->UIView? { imageView }
     @objc private func toggleZoom(_ gesture:UITapGestureRecognizer) {
-        if zoomScale>1.01 { setZoomScale(1,animated:true) }
+        let animated = !UIAccessibility.isReduceMotionEnabled
+        if zoomScale>1.01 { setZoomScale(1,animated:animated) }
         else {
             let point=gesture.location(in:imageView),scale:CGFloat=2.5
             let target=CGRect(x:point.x-bounds.width/(2*scale),y:point.y-bounds.height/(2*scale),width:bounds.width/scale,height:bounds.height/scale)
-            zoom(to:target,animated:true)
+            zoom(to:target,animated:animated)
         }
     }
 }

@@ -73,6 +73,94 @@ final class CaptureResultSetTests:XCTestCase {
         }
     }
 
+    func testProcessingRecoveryUsesVerifiedOutputAndPreservesConfirmedPages() throws {
+        let (_, initial, store, set) = try scrollFixture()
+        var session = ScrollSession(id: initial.id, taskID: initial.taskID, axis: initial.axis)
+        for event: ScrollEvent in [.selected, .recordingStarted, .finish, .inputSealed] {
+            try session.apply(event)
+        }
+        try session.recover(from: store)
+        XCTAssertEqual(session.phase, .saving)
+        do {
+            let access = try store.openResult(taskID: session.taskID, resultID: set.pages[0].result.id)
+            let intent = try store.beginPhotoSave(access)
+            try store.finishPhotoSave(access, operationID: intent.operationID, success: true)
+        }
+        try session.recover(from: store)
+        XCTAssertEqual(session.phase, .saving)
+        try session.apply(.permissionDenied)
+        XCTAssertEqual(try session.retrying(in: store)?.phase, .saving)
+    }
+
+    func testRecoveryNeverReplaysUnknownWriteOrOrphanedSuccess() throws {
+        for saved in [false, true] {
+            let (library, initial, store, set) = try scrollFixture()
+            let directory = try store.taskDirectory(initial.taskID)
+            let ledger = directory.appendingPathComponent("photo-save-v1.json")
+            var session = initial
+            do {
+                let access = try store.openResult(taskID: initial.taskID, resultID: set.pages[0].result.id)
+                let intent = try store.beginPhotoSave(access)
+                if saved { try store.finishPhotoSave(access, operationID: intent.operationID, success: true) }
+                XCTAssertThrowsError(try session.recover(from: store)) {
+                    XCTAssertEqual($0 as? ScrollStitchError, .resourceBusy)
+                }
+                XCTAssertEqual(session, initial)
+                withExtendedLifetime(access) {}
+            }
+            let bytes = try Data(contentsOf: ledger)
+            try session.recover(from: store)
+            XCTAssertEqual(session.phase, saved ? .saving : .saveUncertain)
+            let otherPage = CaptureResultPage(sourceIdentity: set.sourceIdentity, recipe: set.recipe,
+                document: 0, page: 0, result: set.pages[1].result)
+            try store.publishCaptureResultSet(CaptureResultSet(taskID: set.taskID, revision: set.revision,
+                sourceIdentity: set.sourceIdentity, recipe: set.recipe, selectionFingerprint: set.selectionFingerprint,
+                status: .complete, pages: [otherPage], gaps: []))
+            session = initial
+            try session.recover(from: store)
+            XCTAssertEqual(session.phase, .saveUncertain)
+            try FileManager.default.removeItem(at: directory.appendingPathComponent("result-set-v2.json"))
+            session = initial
+            try session.recover(from: store)
+            XCTAssertEqual(session.phase, .saveUncertain)
+            var failed = initial
+            try failed.apply(.failed("interrupted"))
+            XCTAssertThrowsError(try failed.retrying(in: store)) {
+                XCTAssertEqual($0 as? ResultExportError, .unconfirmedWrite)
+            }
+            try library.save(session)
+            XCTAssertNoThrow(try library.begin(axis: .vertical))
+            XCTAssertEqual(try Data(contentsOf: ledger), bytes)
+        }
+    }
+
+    func testUnreadablePhotoLedgerLeavesRecoveryPending() throws {
+        let (_, initial, store, _) = try scrollFixture()
+        let ledger = try store.taskDirectory(initial.taskID).appendingPathComponent("photo-save-v1.json")
+        // Reading a directory fails at the I/O layer, before JSON decoding.
+        try FileManager.default.createDirectory(at: ledger, withIntermediateDirectories: false)
+        var session = initial
+        XCTAssertThrowsError(try session.recover(from: store))
+        XCTAssertEqual(session, initial)
+    }
+
+    func testDamagedExportOrLedgerCannotBlockTheNextCapture() throws {
+        for name in ["result-set-v2.json", "exports/page-0.png", "photo-save-v1.json"] {
+            let (library, initial, store, _) = try scrollFixture()
+            let directory = try store.taskDirectory(initial.taskID)
+            let file = directory.appendingPathComponent(name)
+            let damaged = Data("broken".utf8)
+            try damaged.write(to: file)
+            var session = initial
+            try session.recover(from: store)
+            XCTAssertEqual(session.phase, .saveUncertain)
+            try library.save(session)
+            XCTAssertNoThrow(try library.begin(axis: .horizontal))
+            XCTAssertEqual(try Data(contentsOf: file), damaged)
+            XCTAssertTrue(FileManager.default.fileExists(atPath: directory.appendingPathComponent("assets/sample-frame.png").path))
+        }
+    }
+
     @MainActor func testSavedCaptureReleasesFilesAndPreservesPhotoLedger() async throws {
         let (library, initial, store, set) = try scrollFixture()
         var session = initial

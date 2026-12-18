@@ -49,7 +49,7 @@ public struct CapturePipelineOutput:Sendable {
 /// Processes committed screen frames. Native recording never enters a video
 /// decoder, and analysis caches are optional derived data.
 public enum CapturePipeline {
-    public static let recipe = TaskStore.digest(data: Data("screen-frame-stitch-3".utf8))
+    public static let recipe = TaskStore.digest(data: Data("screen-frame-stitch-4".utf8))
     /// Preserve successful result IDs and their Photos ledger, but recompute a
     /// failed attempt even when it was produced by the current algorithm.
     public static func resume(store: TaskStore, taskID: UUID, selectionFingerprint: String,
@@ -77,7 +77,8 @@ public enum CapturePipeline {
         let snapshot = try store.reconcileCapture(taskID: taskID)
         guard snapshot.phase == .ended || snapshot.phase == .interrupted else { throw ScrollStitchError.captureActive }
         let directory = try store.taskDirectory(taskID)
-        let verified = try store.captureSnapshot(taskID: taskID, verifyFiles: true)
+        // Reconciliation just verified every source digest under this lease.
+        let verified = try store.captureSnapshot(taskID: taskID, verifyFiles: false)
         guard verified.sequence == snapshot.sequence else { throw ScrollStitchError.staleOperation }
         let settingsURL = directory.appendingPathComponent("scroll-frames.json")
         var identityBytes = try Data(contentsOf: directory.appendingPathComponent("capture.json"))
@@ -94,12 +95,17 @@ public enum CapturePipeline {
         engine.check = check
         engine.willRenderPage = { try requireCaptureDiskBudget(directory, additionalBytes: 24_000_000 * 4) }
         let urls = try snapshot.frames.map { try $0.asset.path.resolved(in: directory) }
+        let geometryBreaks = snapshot.frames.indices.dropFirst().filter { index in
+            let prior = snapshot.frames[index - 1], next = snapshot.frames[index]
+            return prior.asset.size != next.asset.size || prior.orientation != next.orientation
+        }
         progress("正在整理长图…")
         let stitched: StitchResult
         do {
             try check()
             stitched = try engine.stitch(frameURLs: urls, sessionURL: run,
-                                         topCropRatio: input.topCropRatio, segmentStarts: input.segmentStarts)
+                                         topCropRatio: input.topCropRatio, segmentStarts: input.segmentStarts,
+                                         geometryBreaks: geometryBreaks)
         } catch let error as StitchError {
             let status: CaptureAssemblyStatus
             switch error {

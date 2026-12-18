@@ -34,7 +34,9 @@ import ImageIO
         configuration.showsMicrophoneControl = false; configuration.showsCameraControl = false
         picker.defaultConfiguration = configuration
         let observer = ScrollPickerObserver(owner: self, generation: generation)
-        self.observer = observer; picker.add(observer); picker.isActive = true
+        self.observer = observer
+        picker.add(observer)
+        if !picker.isActive { picker.isActive = true }
         let token = generation
         pickerBackground = UIApplication.shared.beginBackgroundTask(withName: "ScrollScreenConsent") { [weak self] in
             Task { @MainActor in
@@ -114,7 +116,7 @@ import ImageIO
         // finish boundary. No timer-based lead-in or trailing-frame deletion.
         let archive = queue.sync { samples.seal() }
         let prior = stream; stream = nil
-        removePicker()
+        removePickerObserver()
         var failure: Error?
         if !streamStopped { do { try await prior?.stopCapture() } catch { failure = error } }
         try archive?.finish(complete: complete && failure == nil)
@@ -127,9 +129,10 @@ import ImageIO
         await onFailure?(message)
     }
 
-    private func removePicker() {
+    private func removePickerObserver() {
+        // System picker registration is app-wide. Only the observer belongs to this session.
         if let observer { SCContentSharingPicker.shared.remove(observer) }
-        observer = nil; SCContentSharingPicker.shared.isActive = false
+        observer = nil
     }
 
     nonisolated func stream(_ stream: SCStream, didOutputSampleBuffer buffer: CMSampleBuffer, of type: SCStreamOutputType) {
@@ -185,8 +188,13 @@ private final class ScrollSampleState: @unchecked Sendable {
     var archive: ScrollFrameArchive?
     private var streamID: ObjectIdentifier?
     private var generation: UUID?
+    private var orientation: CGImagePropertyOrientation = .up
     private let context = CIContext(options: [.cacheIntermediates: false])
-    func begin(archive: ScrollFrameArchive, generation: UUID) { self.archive = archive; self.generation = generation }
+    func begin(archive: ScrollFrameArchive, generation: UUID) {
+        self.archive = archive
+        self.generation = generation
+        orientation = .up
+    }
     func activate(_ stream: SCStream) { streamID = ObjectIdentifier(stream) }
     func token(for stream: SCStream) -> UUID? { streamID == ObjectIdentifier(stream) ? generation : nil }
     func seal() -> ScrollFrameArchive? { streamID = nil; generation = nil; archive?.seal(); return archive }
@@ -199,12 +207,13 @@ private final class ScrollSampleState: @unchecked Sendable {
         if let raw = info?[.status] as? Int, let status = SCFrameStatus(rawValue: raw), status != .complete && status != .started { return }
         try autoreleasepool {
             guard let pixels = CMSampleBufferGetImageBuffer(buffer) else { return }
-            var image = CIImage(cvPixelBuffer: pixels)
             if let raw = info?[.videoOrientation] as? NSNumber,
-               let orientation = CGImagePropertyOrientation(rawValue: raw.uint32Value) { image = image.oriented(orientation) }
+               let value = CGImagePropertyOrientation(rawValue: raw.uint32Value) { orientation = value }
+            let image = CIImage(cvPixelBuffer: pixels).oriented(orientation)
             guard let cg = context.createCGImage(image, from: image.extent),
                   let jpeg = UIImage(cgImage: cg).jpegData(compressionQuality: 0.9) else { throw ScrollStitchError.storageFailure }
-            try archive.append(jpeg: jpeg, size: PixelSize(width: cg.width, height: cg.height), pts: time)
+            try archive.append(jpeg: jpeg, size: PixelSize(width: cg.width, height: cg.height), pts: time,
+                               videoOrientation: orientation.rawValue)
         }
     }
 }

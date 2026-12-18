@@ -130,7 +130,6 @@ struct WorkdayAlarmHome: View {
             .onChange(of: scenePhase) { _, phase in
                 if isActive && phase == .active { Task { await model.enter() } }
             }
-            .tint(.orange)
         }
     }
 
@@ -159,7 +158,7 @@ struct WorkdayAlarmHome: View {
                     .lineLimit(1).minimumScaleFactor(0.65)
                     .accessibilityIdentifier("alarm.next.time")
                 Text("\(AlarmText.day(next.date)) · \(next.label)").font(.headline)
-                Label(next.reason, systemImage: "checkmark.circle.fill").font(.subheadline).foregroundStyle(.orange)
+                Label(next.reason, systemImage: "checkmark.circle.fill").font(.subheadline)
             } else {
                 Text(model.rules.contains(where: \.enabled) ? "等待安排" : "留一个好早晨")
                     .font(.largeTitle.weight(.semibold))
@@ -176,7 +175,7 @@ struct WorkdayAlarmHome: View {
                 if report.capacityReached {
                     Text("系统暂时排不下更多闹钟。").font(.caption).foregroundStyle(.secondary)
                 } else if report.unconfirmedCount > 0 {
-                    Text("还有 \(report.unconfirmedCount) 次未确认排程").font(.caption).foregroundStyle(.orange)
+                    Text("还有 \(report.unconfirmedCount) 次未确认排程").font(.caption.weight(.medium))
                 }
                 if report.earlierUnconfirmedCount > 0 {
                     Text("这之前还有 \(report.earlierUnconfirmedCount) 次待补排。")
@@ -219,20 +218,23 @@ struct WorkdayAlarmHome: View {
                     Text("\(AlarmText.day(first.date)) · \(first.reason)").font(.caption).foregroundStyle(.secondary)
                 } else if let fire = rule.oneTimeFireDate, fire > Date() {
                     Label("\(AlarmText.day(fire)) · 待系统确认", systemImage: "clock.badge.exclamationmark")
-                        .font(.caption).foregroundStyle(.orange)
+                        .font(.caption.weight(.medium))
                 } else {
                     Label("尚无已确认排程", systemImage: "clock.badge.exclamationmark")
-                        .font(.caption).foregroundStyle(.orange)
+                        .font(.caption.weight(.medium))
                 }
             }
             HStack {
                 if rule.mode != .once {
-                    NavigationLink("未来安排") { WorkdayAlarmPreview(model: model, ruleID: rule.id) }
+                    NavigationLink { WorkdayAlarmPreview(model: model, ruleID: rule.id) } label: {
+                        Text("未来安排").frame(minHeight: 44).contentShape(Rectangle())
+                    }
                 }
                 Spacer()
-                Button("删除", role: .destructive) { deleting = rule }
-                    .disabled(model.busy)
-            }.font(.caption.weight(.semibold))
+                Button(role: .destructive) { deleting = rule } label: {
+                    Text("删除").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                }.disabled(model.busy)
+            }.font(.body.weight(.semibold))
         }.padding(20).background(.background, in: RoundedRectangle(cornerRadius: 22))
     }
 
@@ -244,8 +246,8 @@ struct WorkdayAlarmHome: View {
     }
 
     private func alarmNotice(_ text: String, symbol: String, color: Color) -> some View {
-        Label { Text(text).font(.subheadline) } icon: { Image(systemName: symbol) }
-            .foregroundStyle(color).padding(16)
+        Label { Text(text).font(.subheadline) } icon: { Image(systemName: symbol).foregroundStyle(color) }
+            .padding(16)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(color.opacity(0.08), in: RoundedRectangle(cornerRadius: 16))
             .accessibilityIdentifier("alarm.notice")
@@ -327,7 +329,7 @@ private struct WorkdayAlarmEditor: View {
                         Text("这是规则预览，实际排程以首页确认为准。保存后可在「未来安排」中调整单日例外。")
                     }
                 }
-                if let error = model.error { Section { Text(error).foregroundStyle(.orange).font(.subheadline) } }
+                if let error = model.error { Section { Label(error, systemImage: "exclamationmark.triangle").font(.subheadline) } }
             }
             .disabled(saving)
             .navigationTitle(model.rules.contains(where: { $0.id == rule.id }) ? "编辑闹钟" : "添加闹钟")
@@ -359,7 +361,7 @@ private struct WorkdayAlarmEditor: View {
                     rule.enabled = false
                 }
             }
-            .interactiveDismissDisabled(saving).tint(.orange)
+            .interactiveDismissDisabled(saving)
         }
     }
 }
@@ -378,7 +380,7 @@ private struct AlarmDayRow: View {
             }
             Spacer()
             Text(decision.shouldRing == true ? "响铃" : decision.shouldRing == false ? "休息" : "待更新")
-                .font(.caption.weight(.medium)).foregroundStyle(decision.shouldRing == true ? .orange : .secondary)
+                .font(.caption.weight(.medium)).foregroundStyle(decision.shouldRing == true ? .primary : .secondary)
         }.accessibilityElement(children: .combine)
     }
 }
@@ -417,7 +419,7 @@ private struct WorkdayAlarmPreview: View {
                         }
                     }
                 }
-                if let error = model.error { Section { Text(error).foregroundStyle(.orange) } }
+                if let error = model.error { Section { Label(error, systemImage: "exclamationmark.triangle") } }
             }
         }.navigationTitle("未来安排").navigationBarTitleDisplayMode(.inline).appHelp()
             .confirmationDialog(selectedDay ?? "调整这一天", isPresented: Binding(
@@ -491,6 +493,6 @@ private struct WorkdayCalendarDataView: View {
                 Text("GitHub Pages 提供静态文件。下载失败时保留已有安排；修订发布后，需要成功检查更新才能应用。")
                     .font(.caption).foregroundStyle(.secondary)
             }
-        }.navigationTitle("年度安排").navigationBarTitleDisplayMode(.inline).tint(.orange).appHelp()
+        }.navigationTitle("年度安排").navigationBarTitleDisplayMode(.inline).appHelp()
     }
 }

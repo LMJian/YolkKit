@@ -381,12 +381,48 @@ final class FrameStitcher {
         frameURLs: [URL],
         sessionURL: URL,
         topCropRatio: Double = 0.075,
-        segmentStarts: [Int] = []
+        segmentStarts: [Int] = [],
+        geometryBreaks: [Int] = []
     ) throws -> StitchResult {
-        let started = ProcessInfo.processInfo.systemUptime
+        positions.removeAll()
+        classifiedPanels.removeAll()
         refinedCandidateCount = 0
         guard !frameURLs.isEmpty else { throw StitchError.notEnoughFrames }
 
+        // A rotation or resize can reflow the document. Process each run
+        // independently in the pipeline's scratch directory and publish only
+        // after every run succeeds. Ordinary page breaks still share a canvas.
+        let boundaries = [0] + geometryBreaks + [frameURLs.count]
+        guard boundaries.count <= 513 else { throw ScrollStitchError.budgetExceeded }
+        let groups = try zip(boundaries, boundaries.dropFirst()).map { start, end in
+            guard start >= 0, end > start, end <= frameURLs.count else { throw StitchError.inconsistentFrameSize }
+            let directory = geometryBreaks.isEmpty ? sessionURL : sessionURL.appendingPathComponent("group-\(start)")
+            return try stitchUniform(frameURLs: frameURLs[start..<end], sessionURL: directory,
+                                     topCropRatio: topCropRatio, segmentStarts: segmentStarts,
+                                     allowsStaticPage: !geometryBreaks.isEmpty)
+        }
+        if groups.count == 1 { return groups[0] }
+        return StitchResult(
+            outputURLs: groups.flatMap(\.outputURLs),
+            acceptedFrameCount: groups.reduce(0) { $0 + $1.acceptedFrameCount },
+            skippedFrameCount: groups.reduce(0) { $0 + $1.skippedFrameCount },
+            timings: StitchTimings(
+                sampling: groups.reduce(0) { $0 + $1.timings.sampling },
+                selection: groups.reduce(0) { $0 + $1.timings.selection },
+                assembly: groups.reduce(0) { $0 + $1.timings.assembly },
+                rendering: groups.reduce(0) { $0 + $1.timings.rendering },
+                total: groups.reduce(0) { $0 + $1.timings.total }
+            ),
+            preparedFrameCount: groups.reduce(0) { $0 + $1.preparedFrameCount },
+            preparedAlignmentCount: groups.reduce(0) { $0 + $1.preparedAlignmentCount },
+            omittedOccludedBottomRows: groups.contains { $0.omittedOccludedBottomRows }
+        )
+    }
+
+    private func stitchUniform(frameURLs: ArraySlice<URL>, sessionURL: URL, topCropRatio: Double,
+                               segmentStarts: [Int], allowsStaticPage: Bool) throws -> StitchResult {
+        let started = ProcessInfo.processInfo.systemUptime
+        let base = frameURLs.startIndex
         var samples: [FrameSample] = []
         var preparedFrameCount = 0
         var preparedAlignmentCount = 0
@@ -406,12 +442,14 @@ final class FrameStitcher {
             })
         }
 
-        classifiedPanels = Set(samples.indices.filter { samples[$0].isSystemPanel })
+        for index in samples.indices where samples[index].isSystemPanel { classifiedPanels.insert(base + index) }
         let sampled = ProcessInfo.processInfo.systemUptime
-        let starts = Array(Set([0] + segmentStarts.filter { $0 >= 0 && $0 < samples.count })).sorted()
+        let breaks = segmentStarts.filter { $0 > base && $0 < frameURLs.endIndex }.map { $0 - base }
+        let starts = [0] + Set(breaks).sorted()
         let ranges = starts.enumerated().map { index, start in
             start..<(index + 1 < starts.count ? starts[index + 1] : samples.count)
         }
+        let requiresPage = allowsStaticPage || ranges.count > 1
         let first = samples[0]
         let width = first.imageSize.width
         let height = first.imageSize.height
@@ -500,23 +538,6 @@ final class FrameStitcher {
         var alignmentOrder: [Int] = []
         var tableLayerFrames: [Int: HorizontalTableLayers] = [:]
         var tableLayerOrder: [Int] = []
-        var analyses: [(indices: [Int], analysis: BidirectionalScrollAnalysis?)] = []
-        for range in ranges {
-            let indices = range.filter { !samples[$0].isSystemPanel }
-            let frames = indices.map { samples[$0].gray }
-            let analysis: BidirectionalScrollAnalysis?
-            if options.axis == .horizontal {
-                analysis = frames.count > 1 ? BidirectionalScrollAnalysis(
-                    selection: ScrollSequenceSelection(startIndex: 0, endIndex: frames.count - 1, preferredShiftRows: 0),
-                    comparisons: [VerticalShiftComparison?](repeating: nil, count: frames.count)
-                ) : nil
-            } else {
-                analysis = BidirectionalScrollSelector.analyze(frames: frames)
-            }
-            analyses.append((indices, analysis))
-        }
-        let selected = ProcessInfo.processInfo.systemUptime
-
         func movingFrame(_ frame: GrayFrame, at index: Int) -> GrayFrame {
             let left = motionByIndex[index]?.frozenLeadingPixels ?? 0
             guard left > 0 else { return frame }
@@ -542,6 +563,32 @@ final class FrameStitcher {
             alignmentOrder.append(index)
             return frame
         }
+
+        var analyses: [(indices: [Int], analysis: BidirectionalScrollAnalysis?)] = []
+        for range in ranges {
+            var indices: [Int] = []
+            for index in range where !samples[index].isSystemPanel {
+                // Expanding the Live Activity to finish can change just the
+                // top of a stationary viewport. Compare every native-row
+                // sample below the last JPEG block touched by the mask. A
+                // changed tail must still match through normal registration.
+                let covered = samples[index].coveredTop
+                if covered > contentTop, let prior = indices.last, samples[prior].coveredTop <= contentTop {
+                    let clearRow = (Int(covered) + 15) / 16 * 16 - Int(contentTop)
+                    let a = try alignmentFrame(at: prior), b = try alignmentFrame(at: index)
+                    let skip = clearRow * b.width
+                    if a.height == b.height, clearRow < b.height / 2,
+                       a.pixels.dropFirst(skip).elementsEqual(b.pixels.dropFirst(skip)) {
+                        continue
+                    }
+                }
+                indices.append(index)
+            }
+            let analysis = options.axis == .vertical
+                ? BidirectionalScrollSelector.analyze(frames: indices.map { samples[$0].gray }) : nil
+            analyses.append((indices, analysis))
+        }
+        let selected = ProcessInfo.processInfo.systemUptime
 
         func tableLayers(at index: Int) throws -> HorizontalTableLayers {
             if let cached = tableLayerFrames[index] { return cached }
@@ -634,7 +681,7 @@ final class FrameStitcher {
             try check()
             let (indices, analysis) = item
             guard !indices.isEmpty else {
-                if ranges.count > 1 { throw StitchError.unusablePage(pageIndex + 1) }
+                if requiresPage { throw StitchError.unusablePage(pageIndex + 1) }
                 continue
             }
             var positioned: [PositionedFrame] = []
@@ -709,7 +756,7 @@ final class FrameStitcher {
                     positioned.append(PositionedFrame(index: current, offset: offset))
                 }
                 if positioned.map(\.offset).min() == positioned.map(\.offset).max() {
-                    guard ranges.count > 1 else { continue }
+                    guard requiresPage else { continue }
                     // Explicit page boundaries also support a stationary page.
                     // Do not mistake an unrelated or unmatched ending for one.
                     guard indices.allSatisfy({ gridByIndex[$0] != nil || sameViewport(samples[indices[0]].gray, samples[$0].gray) }),
@@ -717,7 +764,7 @@ final class FrameStitcher {
                     positioned = [PositionedFrame(index: clean, offset: 0)]
                 }
             } else if let analysis {
-                let anchorLocal = analysis.selection.startIndex
+                let anchorLocal = analysis.startIndex
                 let anchor = indices[anchorLocal]
                 positioned = [PositionedFrame(index: anchor, offset: 0)]
                 // Recover useful opening content by matching backward from the
@@ -759,10 +806,10 @@ final class FrameStitcher {
                 }
                 guard let minimum = positioned.map(\.offset).min(),
                       let maximum = positioned.map(\.offset).max(), minimum != maximum else {
-                    if ranges.count > 1 { throw StitchError.unusablePage(pageIndex + 1) }
+                    if requiresPage { throw StitchError.unusablePage(pageIndex + 1) }
                     continue
                 }
-            } else if ranges.count > 1 {
+            } else if requiresPage {
                 // Explicitly separated static pages are valid screenshots too.
                 // A lone stationary capture still fails rather than saving UI.
                 let stationary = indices.allSatisfy {
@@ -773,7 +820,7 @@ final class FrameStitcher {
                 }
             }
             guard !positioned.isEmpty else {
-                if ranges.count > 1 { throw StitchError.unusablePage(pageIndex + 1) }
+                if requiresPage { throw StitchError.unusablePage(pageIndex + 1) }
                 continue
             }
             if options.axis == .horizontal {
@@ -795,7 +842,7 @@ final class FrameStitcher {
                     frozenLeadingPixels: motionByIndex[indices[0]]?.frozenLeadingPixels ?? 0,
                     grid: gridByIndex[indices[0]])
             }
-            for frame in positioned { positions[frame.index] = frame.offset }
+            for frame in positioned { positions[base + frame.index] = frame.offset }
             let segment = try makeSegmentPieces(
                 positioned: positioned, samples: samples,
                 contentTop: options.axis == .horizontal ? CGFloat(motionByIndex[indices[0]]?.frozenLeadingPixels ?? 0) : contentTop,
@@ -813,7 +860,7 @@ final class FrameStitcher {
                 Self.alignmentTrace?("piece \(name) y=\(piece.sourceRect.minY) height=\(piece.sourceRect.height)")
             }
 #endif
-            guard !segment.isEmpty else { continue }
+            guard !segment.isEmpty else { throw StitchError.unusablePage(pageIndex + 1) }
             if !pieces.isEmpty {
                 pieces.append(Piece(frameURL: nil, sourceRect: CGRect(x: 0, y: 0, width: width, height: max(8, floor(width * 0.018)))))
             }

@@ -9,6 +9,7 @@ struct CollageWorkspaceView:View {
     @StateObject private var model=PrototypeModel()
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @State private var path:[CollagePage]=[]
     @State private var picker:CollagePickerRequest?
     @State private var cropping:SourceAsset?
@@ -140,7 +141,9 @@ struct CollageWorkspaceView:View {
                     HStack(spacing:0) {
                         zoomButton("minus.magnifyingglass", label: "缩小预览", by: -1)
                         zoomButton("plus.magnifyingglass", label: "放大预览", by: 1)
-                    }.background(.regularMaterial,in:Capsule()).padding(12)
+                    }.background(reduceTransparency ? AnyShapeStyle(Color(uiColor: .secondarySystemBackground))
+                                                   : AnyShapeStyle(.regularMaterial), in: Capsule())
+                    .padding(12)
                 }
             } else if model.busy {
                 CollageWorkProgress(status: model.status, cancel: cancelWork)
@@ -238,7 +241,7 @@ struct CollageWorkspaceView:View {
             }
             Text(model.shareFeedback ?? (model.photoState == .saved ? "已保存到相册" :
                 (isLivePhoto ? "此处显示封面，保存后可在「照片」长按播放。" : "确认内容完整后，保存这张图片")))
-                .font(.caption).foregroundStyle(model.shareFeedback == nil && model.photoState == .saved ? Color.green : Color.secondary)
+                .font(.caption).foregroundStyle(model.shareFeedback == nil && model.photoState == .saved ? .primary : .secondary)
         }.padding(.horizontal,20).padding(.vertical,14).background(.bar)
     }
     private var saveButton: some View {
@@ -246,11 +249,12 @@ struct CollageWorkspaceView:View {
             if model.photoState == .unknown { confirmRepeat=true } else { model.saveToPhotos() }
         } label: {
             HStack {
-                if model.photoState.isBusy { ProgressView().tint(.white).accessibilityHidden(true) }
+                if model.photoState.isBusy { ProgressView().tint(Color(uiColor: .systemBackground)).accessibilityHidden(true) }
                 else { Image(systemName:model.photoState == .saved ? "checkmark.circle.fill" : "square.and.arrow.down") }
                 Text(saveLabel)
             }
-        }.buttonStyle(PrimaryActionStyle()).disabled(model.operationLocked || model.result == nil || model.photoState == .saved)
+        }.buttonStyle(PrimaryActionStyle(secondary: model.photoState == .saved))
+            .disabled(model.operationLocked || model.result == nil || model.photoState == .saved)
     }
     private var shareButton: some View {
         Button { model.shareImage() } label:{Label(isLivePhoto ? "分享封面" : "分享",systemImage:"square.and.arrow.up")}

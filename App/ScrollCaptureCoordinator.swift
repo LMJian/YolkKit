@@ -14,7 +14,6 @@ import WidgetKit
     @Published private(set) var pendingCaptures: [ScrollSession] = []
     @Published private(set) var message = "从控制中心开始滚动截图"
     @Published private(set) var errorMessage: String?
-    @Published var selectedTab = 0
     @Published var axis: ScrollAxis = .vertical {
         didSet { UserDefaults.standard.set(axis.rawValue, forKey: "scroll.axis") }
     }
@@ -77,9 +76,9 @@ import WidgetKit
             await finish(); return
         }
         guard !operation, !active, worker == nil, native.idle else { return }
-        operation = true
         await recover()
-        guard !active else { releaseOperation(); return }
+        guard !operation, !active, worker == nil, native.idle else { return }
+        operation = true
         do {
             let library = try openLibrary()
             let (value, store, lease) = try library.begin(axis: axis)
@@ -140,12 +139,16 @@ import WidgetKit
         beginBackground()
         do {
             try transition(.finish)
-            await announce("正在整理长图…")
+            // stop seals the sample queue before yielding to the system. An
+            // ActivityKit update must never extend the recording past Done.
             try await native.stop(complete: !interrupted)
             owner = nil
             try transition(.inputSealed)
             launchProcessing()
         } catch {
+            // The session write itself can fail (e.g. a full disk). Still
+            // stop sharing and release the archive's capture lease.
+            if !native.idle { try? await native.stop(complete: !interrupted) }
             owner = nil
             await fail("画面未能完整封存，原始素材已保留。")
         }
@@ -168,13 +171,11 @@ import WidgetKit
                 }
             }
             do {
+                if session.phase == .processing { await self.announce("正在整理长图…") }
                 let set=try await Task.detached(priority:.userInitiated) {
                         try await CapturePipeline.resume(store:store,taskID:session.taskID,
                             selectionFingerprint:session.selectionFingerprint,
-                            cancelled:{cancellation.isCancelled},
-                            progress:{text in Task { @MainActor [weak self] in
-                                await self?.processingProgress(text,sessionID:session.id)
-                            }})
+                            cancelled:{cancellation.isCancelled})
                     }.value
                 guard set.readyForPhotoSave else {
                     throw CaptureProcessingError.invalid(set.gaps.first ?? "没有找到可完整连接的内容。")
@@ -238,11 +239,7 @@ import WidgetKit
             }
         }
         await recover()
-        if worker == nil {task.setTaskCompleted(success:session?.phase == .saved);scheduledTask=nil}
-    }
-    private func processingProgress(_ text:String,sessionID:UUID) async {
-        guard session?.id==sessionID,session?.phase == .processing else {return}
-        await announce(text)
+        if worker == nil, scheduledTask === task {task.setTaskCompleted(success:session?.phase == .saved);scheduledTask=nil}
     }
     private func recordExecution(_ event:String,detail:String? = nil) {
         guard let store,let session,let directory=try? store.taskDirectory(session.taskID) else {return}
@@ -261,43 +258,39 @@ import WidgetKit
     }
     /// Called on launch/foreground. Compute retries are safe; Photos uses its durable ledger.
     func recover() async {
-        guard worker == nil,native.idle,owner == nil else {return}
+        guard !operation, worker == nil, native.idle, owner == nil else { return }
         guard UIApplication.shared.isProtectedDataAvailable else {return}
         do {
             let library=try openLibrary()
             let sessions = try library.sessions()
             refreshPendingCaptures(in: library, from: sessions)
             cleanPreviouslySavedMedia(sessions, in: library)
-            guard var value=sessions.first(where:{$0.phase.unfinished}) else {
-                for previous in Activity<ScrollActivityAttributes>.activities {
-                    await previous.end(nil,dismissalPolicy:.immediate)
-                }
-                activity=nil;refreshControls(.idle);return
+            // Commit the snapshot before the first suspension. Another intent
+            // can start a new session while an old activity is being dismissed.
+            let activities = Activity<ScrollActivityAttributes>.activities
+            guard var value = sessions.first(where: { $0.phase.unfinished }) else {
+                activity = nil
+                refreshControls(.idle)
+                for previous in activities { await previous.end(nil, dismissalPolicy: .immediate) }
+                return
             }
-            for previous in Activity<ScrollActivityAttributes>.activities {
-                if previous.attributes.sessionID==value.id.uuidString {activity=previous}
-                else {await previous.end(nil,dismissalPolicy:.immediate)}
-            }
-            guard worker == nil, native.idle, owner == nil else { return }
             let store=try library.store(for:value.id)
-            let set=try store.captureResultSet(taskID:value.taskID,selectionFingerprint:value.selectionFingerprint)
-            var unknown=false
-            for result in set?.pages.map(\.result) ?? [] {
-                let access=try store.openResult(taskID:value.taskID,resultID:result.id)
-                if try store.photoSaveRecord(access)?.phase == .writing {unknown=true}
-            }
-            try value.recover(from: store, hasResult: set?.readyForPhotoSave == true, hasUncertainPhotoWrite: unknown)
+            try value.recover(from: store)
             try library.save(value);self.session=value;self.store=store
+            activity = activities.first { $0.attributes.sessionID == value.id.uuidString }
             if value.phase == .processing || value.phase == .saving {launchProcessing()}
             else {
                 refreshPendingCaptures(in: library)
                 if value.phase == .saveUncertain {
                     await announce("保存结果待确认，未重复写入")
                 } else {
-                    let text = "录制被中断，原始素材已保留"
+                    let text = value.message ?? "录制被中断，原始素材已保留"
                     errorMessage = text
                     await announce(text)
                 }
+            }
+            for previous in activities where previous.attributes.sessionID != value.id.uuidString {
+                await previous.end(nil, dismissalPolicy: .immediate)
             }
         } catch {errorMessage="恢复未完成，现有文件已保留。"}
     }
@@ -365,7 +358,10 @@ import WidgetKit
         let content=ActivityContent(state:ScrollActivityAttributes.ContentState(phase:session.phase.rawValue,message:text,page:session.page),staleDate:nil)
         if let activity {
             if session.phase.unfinished {await activity.update(content)}
-            else {await activity.end(content,dismissalPolicy:.after(Date().addingTimeInterval(15)));self.activity=nil}
+            else {
+                self.activity = nil
+                await activity.end(content,dismissalPolicy:.after(Date().addingTimeInterval(15)))
+            }
         } else if session.phase.unfinished,ActivityAuthorizationInfo().areActivitiesEnabled {
             activity=try? Activity.request(attributes:ScrollActivityAttributes(sessionID:session.id.uuidString),content:content,pushType:nil)
         }
@@ -385,7 +381,10 @@ import WidgetKit
         try? await center.add(UNNotificationRequest(identifier:"scroll.saved."+session.id.uuidString,content:content,trigger:nil))
     }
     private func fail(_ text:String) async {
-        if active { try? transition(.failed(text)) }
+        if active {
+            do { try transition(.failed(text)) }
+            catch { try? session?.apply(.failed(text)) }
+        }
         errorMessage = text
         if let library { refreshPendingCaptures(in: library) }
         await announce(text);endBackground()

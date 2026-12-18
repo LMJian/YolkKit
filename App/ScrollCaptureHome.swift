@@ -8,6 +8,7 @@ struct ScrollCaptureHome:View {
     @AppStorage("scroll.onboarding.completed") private var introduced=false
     @State private var guide=false
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     var body:some View {
         NavigationStack {
             ScrollView {
@@ -18,21 +19,22 @@ struct ScrollCaptureHome:View {
                         VStack(alignment:.leading,spacing:16) {
                             Label(capture.message,systemImage:"record.circle").font(.headline)
                             if capture.session?.phase == .recording || capture.session?.phase == .paused {
-                                HStack {
-                                    Button(capture.session?.phase == .paused ? "继续":"接下一页") {Task {await capture.nextPage()}}
-                                    Spacer()
-                                    Button("完成") {Task {await capture.finish()}}
-                                }.buttonStyle(.borderedProminent)
+                                ViewThatFits(in: .horizontal) {
+                                    HStack { captureActions }
+                                    VStack(alignment: .leading) { captureActions }
+                                }
                             } else {ProgressView()}
                         }.padding(20).frame(maxWidth:.infinity,alignment:.leading).background(.background,in:RoundedRectangle(cornerRadius:24))
                     }
                     VStack(alignment:.leading,spacing:16) {
                         Text("拼接方向").font(.headline)
-                        Picker("拼接方向",selection:$capture.axis) {
-                            Text("纵向 ↕️").tag(ScrollAxis.vertical)
-                            Text("横向 ↔️").tag(ScrollAxis.horizontal)
-                        }.pickerStyle(.segmented).disabled(capture.active)
-                        Text("同一页沿一个方向轴滚动，可往返查看。").font(.footnote).foregroundStyle(.secondary)
+                        if dynamicTypeSize.isAccessibilitySize {
+                            directionPicker.pickerStyle(.menu).controlSize(.large)
+                        } else {
+                            directionPicker.pickerStyle(.segmented)
+                        }
+                        Text(capture.axis == .vertical ? "上下滚动，可往返查看。" : "左右滚动，可往返查看。")
+                            .font(.footnote).foregroundStyle(.secondary)
                         Toggle("保留状态栏", isOn: $capture.keepsStatusBar).disabled(capture.active)
                         Text("方向与状态栏设置仅用于下一次截图。").font(.caption).foregroundStyle(.secondary)
                         if !capture.active {
@@ -74,6 +76,18 @@ struct ScrollCaptureHome:View {
         .tint(.blue)
         .task {await capture.recover();if !introduced {guide=true}}
         .onChange(of:scenePhase) {_,phase in if phase == .active {Task {await capture.recover()}}}
+    }
+    private var directionPicker: some View {
+        Picker("拼接方向", selection: $capture.axis) {
+            Text("纵向").tag(ScrollAxis.vertical)
+            Text("横向").tag(ScrollAxis.horizontal)
+        }.disabled(capture.active)
+    }
+    @ViewBuilder private var captureActions: some View {
+        Button(capture.session?.phase == .paused ? "继续" : "接下一页") { Task { await capture.nextPage() } }
+            .buttonStyle(.bordered).controlSize(.large)
+        Button("完成") { Task { await capture.finish() } }
+            .buttonStyle(.borderedProminent).controlSize(.large)
     }
     private func recoveryRow(_ work: ScrollSession) -> some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -130,7 +144,6 @@ struct CapturePhotoRecovery: View {
 struct ScrollOnboarding:View {
     let finish:()->Void
     @State private var page=0
-    @ScaledMetric(relativeTo: .largeTitle) private var titleSize: CGFloat = 34
     @Environment(\.scenePhase) private var scenePhase
     @State private var photoAuthorization: PhotoAuthorization?
     @State private var notificationAuthorization: UNAuthorizationStatus?
@@ -146,11 +159,12 @@ struct ScrollOnboarding:View {
             VStack(spacing:0) {
                 ScrollView {
                     VStack(alignment:.leading,spacing:24) {
-                        Text("第 \(page+1) 步").font(.subheadline).foregroundStyle(.secondary)
-                        Text(titles[page]).font(.system(size:titleSize,weight:.bold))
+                        Text("第 \(page+1) 步，共 \(titles.count) 步").font(.subheadline).foregroundStyle(.secondary)
+                        Text(titles[page]).font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
                         Text(details[page]).font(.title3).foregroundStyle(.secondary)
                         illustration.padding(24).frame(maxWidth:.infinity,minHeight:180)
                             .background(.background,in:RoundedRectangle(cornerRadius:28))
+                            .accessibilityHidden(true)
                         VStack(alignment:.leading,spacing:22) {
                             if page==0 {
                                 GuideStep(number:1,title:"打开控制中心",detail:"从屏幕右上角向下轻扫。使用 iPhone SE 时，从屏幕底部向上轻扫。")
@@ -172,16 +186,14 @@ struct ScrollOnboarding:View {
                     }.padding(24)
                 }
                 .id(page)
-                VStack(spacing:18) {
-                    HStack(spacing:8) {
-                        ForEach(0..<3) {index in Capsule().fill(index==page ? Color.primary:Color.secondary.opacity(0.2)).frame(width:index==page ? 28:8,height:8)}
-                    }
-                    Button(page==2 ? "完成引导":"下一步") {
-                        if page<2 {withAnimation {page+=1}}
-                        else {finish()}
-                    }.font(.title3.bold()).frame(maxWidth:.infinity,minHeight:64)
-                        .foregroundStyle(Color(uiColor:.systemBackground)).background(Color.primary,in:RoundedRectangle(cornerRadius:22))
-                }.padding(24).background(.bar)
+                Button {
+                    if page + 1 < titles.count { page += 1 } else { finish() }
+                } label: {
+                    Text(page + 1 == titles.count ? "完成引导" : "下一步")
+                        .font(.headline).frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .buttonStyle(.borderedProminent).controlSize(.large)
+                .padding().background(.bar)
             }.background(Color(uiColor:.systemGroupedBackground)).navigationTitle("皮蛋").navigationBarTitleDisplayMode(.inline)
                 .toolbar {ToolbarItem(placement:.topBarTrailing) {Button("关闭",action:finish)}}
         }
@@ -242,13 +254,12 @@ struct ScrollOnboarding:View {
             }
         } else if page==1 {
             VStack(spacing:20) {
-                Text("开始屏幕录制").font(.headline)
-                Label("Share Entire Screen",systemImage:"rectangle.on.rectangle").font(.title3.bold())
+                Label("共享整个屏幕",systemImage:"rectangle.on.rectangle").font(.title3.bold())
                 Text("仅在设备上整理画面").foregroundStyle(.secondary)
             }
         } else {
             VStack(spacing:24) {
-                Label("完成",systemImage:"record.circle.fill").padding(.horizontal,24).padding(.vertical,12)
+                Label("完成",systemImage:"checkmark").padding(.horizontal,24).padding(.vertical,12)
                     .foregroundStyle(.white).background(.black,in:Capsule())
                 ForEach(0..<3) {_ in Capsule().fill(.secondary.opacity(0.15)).frame(height:12)}
                 Image(systemName:"arrow.down").font(.largeTitle)
