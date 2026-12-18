@@ -38,6 +38,27 @@ class StoreMaterialsTests(unittest.TestCase):
             path.write_text(json.dumps(metadata))
             with self.assertRaisesRegex(ValueError,'100 bytes'):check(root)
 
+    def testAutomaticReleaseIsLimitedToTheApprovedVersionAndBuild(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory)
+            self.prepare_fixture(root)
+            path=root/'docs/app-store/metadata.zh-Hans.json'
+            original=json.loads(path.read_text())
+            status_path=path.with_name('release-status.json')
+            status=json.loads(status_path.read_text())
+            original.update(version='1.2.3',build='42',releaseMode='automatic')
+            status['decisions']['automaticRelease']={'version':'1.2.3','build':'42'}
+            status_path.write_text(json.dumps(status))
+            path.write_text(json.dumps(original))
+            self.assertEqual(check(root)['status'],'passed')
+            for field in ('version','build'):
+                with self.subTest(field=field):
+                    changed={**original,field:'99'}
+                    path.write_text(json.dumps(changed))
+                    with self.assertRaisesRegex(ValueError,'Release mode'):check(root)
+                    path.write_text(json.dumps({**changed,'releaseMode':'manual'}))
+                    self.assertEqual(check(root)['status'],'passed')
+
     def testStoreNameMatchesAppBundle(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

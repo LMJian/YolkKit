@@ -1,9 +1,10 @@
 {
   "schemaVersion": 1,
-  "status": "released",
+  "status": "candidate",
   "edition": "appStore",
-  "version": "1.1.0",
-  "build": "2",
+  "version": "1.1.1",
+  "build": "3",
+  "whatsNew": "• 改善滚动长截图拼接，减少停顿后拼接失败、快速结束时遗漏末尾内容和滚动条残影。\n• 截图未完成时，可在「待处理截图」中查看原因，按提示重试或清理素材。\n• 修复更新年度安排时，调休闹钟的单日修改或删除偶尔未生效的问题。\n• 扩大多图拼接常用按钮的点按范围，改善大字体下的操作体验。",
   "displayName": "皮蛋",
   "subtitle": "滚动长截图、多图拼接与调休闹钟",
   "primaryLanguage": "zh-Hans",
@@ -13,7 +14,7 @@
   "territories": [
     "CHN"
   ],
-  "releaseMode": "manual",
+  "releaseMode": "automatic",
   "copyright": "2026 李明健",
   "supportEmail": "limingjian.yy@gmail.com",
   "requiresLogin": false,

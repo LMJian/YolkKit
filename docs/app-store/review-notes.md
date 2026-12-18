@@ -1,6 +1,6 @@
 # App Review 说明
 
-中英说明已填入 App Store Connect 审核草稿，私有审核电话使用开发者账户登记联系方式。当前支持与隐私页面已部署并回读核对。付费会员已启用，正式构建已上传并处理完成，Apple 审核已批准，2026-11-22 用户授权完成手动发布。中国大陆实际供应受缺少 ICP 备案号限制，当前有效供应地区为 0。
+用于 1.1.1（3）。私有审核联系人仅保留在 App Store Connect。以下为提交正文。
 
 ## 中文说明
 
@@ -10,7 +10,7 @@
 
 ### 滚动截图
 
-1. 在“滚动截图”页查看使用方法，按提示授予仅添加照片权限。
+1. 在系统设置中允许皮蛋使用实时活动。在“滚动截图”页查看使用方法，按提示允许添加照片。
 2. 将“皮蛋”和“皮蛋 · 接下一页”添加到控制中心。
 3. 打开可供测试的自有网页或其他有权截取的内容，停在起点，从控制中心点“皮蛋”。
 4. 在 Apple 系统面板确认共享整个屏幕，等待系统提示和控制面板收起后，保持同一方向轴缓慢滚动。
@@ -37,7 +37,7 @@
 
 皮蛋 is a free iPhone utility for scrolling screenshots, image collages, and workday alarms based on China's published holiday calendar. It requires iOS 27 or later. No account, ads, in-app purchases, subscriptions, or paid feature unlocks are used. The launch territory is China mainland.
 
-The three tabs are Scrolling Capture (滚动截图), Collage (多图拼接), and Workday Alarms (调休闹钟). The submission includes all three features and a WidgetKit control extension; internal operator tools are disabled.
+The tabs are Scrolling Capture (滚动截图), Collage (多图拼接), and Workday Alarms (调休闹钟). Enable Live Activities for 皮蛋 in Settings and allow Add Photos Only when prompted.
 
 For scrolling capture, follow the in-app guide to add the 皮蛋 and next-page controls to Control Center. Open content you are permitted to capture, tap the capture control, and accept Apple's system screen-sharing prompt. Wait for the system overlays to dismiss before scrolling on one axis. Use the next-page control to pause/resume across pages. Tap or expand the app's Live Activity in the Dynamic Island, then tap Finish. Images are reconstructed locally and added to Photos with permission. The app never records audio or uploads captured content. It does not bypass protected content or system recording restrictions.
 

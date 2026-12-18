@@ -48,7 +48,10 @@ def check(root=ROOT):
     for key in ('supportEmail','price','territories'):
         require(m[key]==status['decisions'][key],f'Decision mismatch: {key}')
     require(m['requiresLogin'] is False,'Unexpected login requirement')
-    require(m['releaseMode']=='manual','Automatic release is not authorized')
+    automatic=status['decisions'].get('automaticRelease')
+    candidate={'version':m['version'],'build':m['build']}
+    require(m['releaseMode']==('automatic' if automatic==candidate else 'manual'),
+            'Release mode does not match approval for this version and build')
     for name in ('privacy-answers.md','filing-preparation.md'):
         require((base/name).is_file(),'Missing submission preparation: '+name)
     for value in m['plannedURLs'].values():
